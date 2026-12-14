@@ -27,7 +27,7 @@ extern "C" uint32_t xyf_stage2_enter(uint32_t entry, const xyf::stage2::Abi* abi
 namespace xy_forever { namespace key_ui {
 // Initialized data, not BSS: the cold link has no zero-initialization.
 Result result __attribute__((section(".data"))) = {magic};
-Frames frames __attribute__((section(".data"))) = {frames_magic, 2};
+Frames frames __attribute__((section(".data"))) = {frames_magic, frames_version};
 }}
 
 namespace {
@@ -194,7 +194,16 @@ void on_key(uint32_t key, uint32_t pressed) {
 }
 
 // A key to the page on screen: the Mods page or the menu (on_key, and the repeat of a held - / +).
+#if defined(XYF_FRAME_LOG)
+void dispatch_key(uint32_t key, uint32_t pressed);
+void dispatch(uint32_t key, uint32_t pressed) { // #415: a press that asks for a redraw or an action: its key latency
+    dispatch_key(key, pressed);
+    if (pressed && (dirty || app_action)) frame_log_mark(mark_key);
+}
+void dispatch_key(uint32_t key, uint32_t pressed) {
+#else
 void dispatch(uint32_t key, uint32_t pressed) {
+#endif
 #if defined(XYF_SETTINGS)
     if (xy_forever::usb_service::uninstall_key(key, pressed != 0)) return;
 #endif
@@ -366,6 +375,9 @@ extern "C" void xy_forever_key_ui() {
             for (;;) {
                 poll();
                 ++r.polls;
+#if defined(XYF_FRAME_LOG)
+                frame_log_mark(mark_input); // #415: the gap between key polls
+#endif
 #if defined(XYF_SETTINGS)
                 { // once A serves; the rows, marks, the save on leaving
                     const char* line = 0;
@@ -667,6 +679,23 @@ extern "C" void xy_forever_key_ui() {
     r.stack_used = stack_used(painted);
     r.end_ms = ms_since(r.start_cycles);
 }
+
+#if defined(XYF_FRAME_LOG)
+namespace xy_forever { namespace key_ui {
+// #415: the frame log (key_ui.hpp), on the menu log's clock (usb_service clock_ms) where there is one. Not inlined: the
+// verifier finds the frame log by this symbol.
+__attribute__((noinline)) void frame_log_mark(FrameMark mark) {
+#if defined(XYF_ONE_SESSION)
+    const uint32_t now = usb_service::clock_ms();
+#else
+    const uint32_t now = ms_since(result.start_cycles);
+#endif
+    if (mark == mark_frame) xyf::frame_log::frame(frames.log, now);
+    else if (mark == mark_input) xyf::frame_log::input(frames.log, now);
+    else xyf::frame_log::key(frames.log, now);
+}
+}}
+#endif
 
 namespace xy_forever { namespace key_ui {
 void crash_disarm() { crash_off(); }
