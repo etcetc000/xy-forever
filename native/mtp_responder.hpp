@@ -15,8 +15,14 @@
 // The engine's policy (B, then A, which also follows links) refuses the same.
 //
 // Object handles are assigned when a folder is listed (or an object created), from a bounded table
-// (max_handles, names in a name_pool); the same path keeps its handle for the session. OpenSession
-// and CloseSession clear the table; a deleted object's slot is reused, its name bytes only then.
+// (max_handles, names in a name_pool); the same path keeps its handle while it stays in the table. OpenSession
+// and CloseSession clear the table. A full table (or name pool) lets the least recently used object go to make room:
+// a file first, else a folder with what is below it, and of each one the client asked about (an operation named it)
+// before one only listed, so a depth-first walk keeps the handles it has not reached yet; never one the operation in
+// progress uses (its stamp is the operation's clock). A handle is its slot and the slot's generation (slot | generation << 16), bumped whenever the
+// slot is let go: a handle whose object went answers Invalid_ObjectHandle and never reaches another object. A client
+// that walks the whole tree (libmtp) or browses many folders keeps working; one folder's listing must still fit the
+// table (max_handles entries, name_pool bytes of names: 256 names of 64 bytes).
 // Limits: GetObjectHandles with parent 0 lists the root only (no recursive "all objects"); DeleteObject
 // of a folder removes only an empty folder (else Partial_Deletion); file sizes are 32-bit.
 //
@@ -63,7 +69,8 @@ struct FileOps {
     int (*rmdir)(void* context, const char* path);
     int (*rename)(void* context, const char* from, const char* to);
     // Hooks (optional, null: none): prepare runs before an operation that reaches the files; nonzero is the
-    // response instead (Device_Busy while another user holds B's file client). log sees every operation:
+    // response instead (Device_Busy while another user holds B's file client), r_hold: not yet (the operation
+    // waits, unanswered and taking no more bytes, and prepare runs again at the next step). log sees every operation:
     // code, first parameter, response code, data: 1 a data phase came in, 2 one went out, 3 an unasked data
     // phase was dropped (code = its container code).
     // T2c: log gets the operation's parameters (params[0..2]; nparams of them came with the command).
@@ -139,6 +146,7 @@ enum : U16 {
     r_partial_deletion = 0x2012,
     r_no_valid_object_info = 0x2015,
     r_device_busy = 0x2019,
+    r_hold = 1, // prepare's "not yet": no response (mtp_responder.hpp FileOps)
     r_device_prop_not_supported = 0x200a,
     r_invalid_parent = 0x201a,
     r_invalid_parameter = 0x201d,
@@ -153,6 +161,9 @@ enum : U16 { f_undefined = 0x3000, f_association = 0x3001 };
 // The write rule (pure): below /yaffs2/, first name not "upgrade", not the marker /yaffs2/bootloader.dev
 // (ASCII case ignored).
 bool writable(const char* path);
+// Left out of every listing (pure): /yaffs2/xy-forever/blobs, the imported packs' files by hash (thousands of them:
+// nothing to browse, and a client that walks the whole tree would list every one).
+bool hidden(const char* folder, const char* name, U32 kind);
 // The depth rule (#124, target/file_engine.hpp): a new folder at most 6 names below /yaffs2, a new
 // file at most 7 (deeper hangs the stock dev-menu MTP, then Track 5). SendObjectInfo answers Access_Denied
 // past it; B's policy refuses the same when the folder is made or the file opened.
@@ -200,12 +211,13 @@ public:
     void set_serial(const char* text) { serial = text; }
 
 private:
-    enum Phase : U32 { p_idle, p_data, p_work, p_close };
+    enum Phase : U32 { p_idle, p_data, p_work, p_close, p_held }; // p_held: prepare said r_hold
     struct Object {
         U16 parent;
         U16 name_at;
-        Byte name_len, kind, used, fresh;
+        Byte name_len, kind, used, fresh; // used: 1 listed, 2 asked about (an operation named it)
         U32 size;
+        U16 gen, stamp; // the slot's generation (the handle's high half); the clock of the last operation that used it
     }; // fresh: kind, size known
     FileOps ops;
     volatile U32 cancelling, resetting;
@@ -227,7 +239,8 @@ private:
     U32 pending_handle, pending_size, pending_new; // SendObjectInfo -> SendObject (new: no such name before)
     Object objects[max_handles];
     char names[name_pool];
-    U32 names_used;
+    U32 names_used, names_live; // the pool's end; the bytes of live names (the rest: gaps that compact() closes)
+    U16 clock; // counts operations (stamps: which objects are recently used)
     U32 hits;
     U32 piece; // set_piece (init: default_piece)
     U32 refusal; // refuse (init: 0)
@@ -244,6 +257,12 @@ private:
     U32 find(U32 parent, const char* name) const;
     U32 add(U32 parent, const char* name, U32 kind, U32 size);
     void forget(U32 handle); // a deleted object (and what was below it)
+    void let_go(U32 slot); // slot (0-based) free: its generation bumped, its name bytes no longer live
+    bool evict(); // the least recently used object not in use let go, as above (false: none can go)
+    void compact(); // the live names moved to the pool's start, in order
+    void touch(U32 handle); // handle and its folders used by this operation
+    U32 inside(U32 handle) const; // a client's handle as the table's (0 and 0xffffffff as they are; stale: invalid)
+    U32 outside(U32 handle) const; // the table's handle as the client sees it
     bool valid(U32 handle) const { return handle && handle <= max_handles && objects[handle - 1].used; }
     bool parent_of(U32 param, U32& parent) const;
     Byte* begin_data(U32 payload); // reserves header + payload in out

@@ -94,7 +94,7 @@ enum MainItem : uint32_t { item_continue = 0, item_safe = 1, item_mods = 2, item
 // 193: what B knows about A's storage, set by the caller every pass (product: xyf_boot::storage_view).
 // unknown: not reported (the offline modes, whose stock OS is embedded: "Continue (built-in OP-XY)");
 // waiting: the first 400 ms of A's mount (the first row stays blank: a normal library arrives in about
-// 250 ms); starting / checking (a long mount: the full scan after an unclean shutdown) / repairing: the
+// 250 ms); starting / checking (a long mount: yaffs's full scan, no checkpoint) / repairing: the
 // first row says "Starting storage...", nothing that needs the library opens; unavailable: the library
 // cannot be read this boot (nothing can boot), the first row says so. ready: the library is known.
 enum StorageView : uint32_t {
@@ -206,8 +206,9 @@ struct State {
 // Holding + or - moves through lists.
 #if defined(XYF_SETTING_OPTIONS)
 // A row's flags (pack_flags): on (saved on for the current base), ours (#290: a pack XY Forever imported, or a .tfw in
-// the inbox: it can be turned on or off and deleted; else teenage engineering's own, always on), unavailable (not
-// made for the current base: it cannot be turned on), changes (the next boot changes it: the row is marked).
+// the inbox: it can be turned on or off and deleted; else #425 installed without our records: always on),
+// unavailable (not made for the current base: it cannot be turned on), changes (the next boot changes it: the row is
+// marked).
 enum PackFlag : uint8_t { pf_on = 1, pf_ours = 2, pf_unavailable = 4, pf_changes = 8 };
 // pack_op: knob 2 on a pack (its on/off), SHIFT + m3 (every pack on, or off when all are on), a hold's delete.
 enum PackOp : uint32_t { pack_op_none = 0, pack_op_toggle, pack_op_all, pack_op_delete };

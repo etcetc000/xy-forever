@@ -63,6 +63,7 @@ struct Files {
     int open[max_open]; // files the responder holds (closed when the session ends)
     uint8_t open_write[max_open];
     char upload[45]; // #4: SendObject's temporary file (file_engine::upload_name)
+    char put[64]; // the name of an upload just committed into xy-forever/inbox ("" none; usb_service takes it)
     uint8_t page[M::page * (6 + 255)] __attribute__((aligned(4))); // one list page (file_client::list_entry)
 };
 void files_init(Files& f, volatile uint32_t* mounted, uint32_t (*on_change)());
@@ -85,6 +86,7 @@ struct Session {
     // Speed (2026-11-15): each operation's time from its command to its response (ms) in buckets: < 2, 2-4, 5-20,
     // > 20; the command's arrival; when A last proved it serves (usb_service a_serving; at most one check a second).
     uint32_t hist[4], command_ms, served_ms;
+    uint32_t held_ms; // an operation waiting for the files since (usb_service mtp_prepare; 0: none)
 };
 enum Stage : uint32_t { st_none = 0, st_running, st_leaving, st_closing, st_ended };
 }}

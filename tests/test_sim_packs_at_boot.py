@@ -62,7 +62,7 @@ class PacksAtBoot(I.PackImport):
             self.assertLess(time.monotonic(), hang_deadline, (self.saved(), want))
             self.sim.advance(100)
 
-    def boot(self, filed=None):
+    def boot(self, filed=None, shown=True):
         """menu.converge mode 1, as PLAY on the menu's first row, until the OS runs; then back to the menu (a power-on
         holding PLAY). The plan's steps as the menu log has them, (step, steps, label); job.status showed some of them
         while they ran (a short step may run between two polls). filed: a set, of the steps job.status showed running
@@ -100,9 +100,17 @@ class PacksAtBoot(I.PackImport):
             if line.startswith('plan: step | '):
                 at, label = line[len('plan: step | ') :].split(' | ', 1)
                 plan.append(tuple(int(n) for n in at.split('/')) + (label,))
-        self.assertTrue(steps)
+        self.assertTrue(steps or not shown)  # shown: job.status showed a step (a short plan may end between polls)
         self.assertEqual([step for step in plan if step in steps], steps)
         return plan
+
+    def seeded(self):
+        if 'not_official' in self._testMethodName:  # the default base as a previous OS (#407), not an official one
+            from xy_forever.xyf_entry import firmware_document
+
+            entry = self.root / 'xy-forever/firmware' / BASE
+            image = (entry / 'os.ldr').read_bytes()
+            (entry / 'manifest.json').write_bytes(firmware_document('Previous OS', '', 'custom', image))
 
     def plan_lines(self):
         stored = (self.root / 'xy-forever/log/menu.txt').read_text()
@@ -192,6 +200,7 @@ class PacksAtBoot(I.PackImport):
         self.assertEqual(code, ids.S_OK)
         self.assertEqual((f['version'], f['base'], f['on'], f['deleted']), (2, BASE, {}, []))
         on = {BASE: ['test.tfw'], 'opxy-125': []}
+        (self.inbox / 'old.tfw').write_bytes(self.data)  # a mark names a pack on the device (else it goes)
         self.assertEqual(packs.save(self.dev, on, ['old.tfw']), (ids.S_OK, ''))
         hang_deadline = time.monotonic() + bounds.WAIT_S
         while self.saved() != ('test.tfw', 'old.tfw'):
@@ -409,6 +418,158 @@ class PacksAtBoot(I.PackImport):
         hold_m4()  # its first row undone
         changes('No changes:')
         saved(('', None))
+
+    def test_a_pack_on_a_base_that_is_not_official_reaches_the_os_and_stays_across_switches(self):
+        """A sound pack is only data the OS reads from content/dlc/: turned on with the previous OS (or Open-XY) as the
+        base, the plan imports and links it as on OS 1.2.1. A base switch never moves content/dlc/: the pack stays,
+        once, on the other base and back."""
+        self.save(packs.OP_ENABLE, 'test.tfw', ('test.tfw', None))
+        self.assertEqual(self.boot(), [(1, 2, 'Importing test.tfw'), (2, 2, 'Saving settings')])
+
+        def installed():
+            self.assertTrue((self.live / 'manifest.json').exists() and (self.records / 'xyf-pack.json').exists())
+            self.assertFalse(self.retained.exists())
+            self.assertEqual([row['state'] for row in self.listed('fixture')], ['active'])
+
+        def pick(base, turn):
+            for k in [KNOB1_BACK] * 5 + [xyf_host.KEYS[turn]]:  # home's firmware row: knob 2 picks a base
+                self.assertEqual(self.dev.call(ids.KEY, struct.pack('<II', k, 1))[0], ids.S_OK)
+                self.assertEqual(self.dev.call(ids.KEY, struct.pack('<II', k, 0))[0], ids.S_OK)
+            deadline = time.monotonic() + bounds.WAIT_S
+            while (f := packs.saved(self.dev))[0] or f[1]['base'] != base:
+                self.assertLess(time.monotonic(), deadline, f)
+                self.sim.advance(100)
+            self.assertEqual(self.boot(shown=False), [(1, 1, 'Saving settings')])  # no pack step
+
+        installed()
+        pick('opxy-121-stock', 'knob2+')
+        installed()
+        pick(BASE, 'knob2-')
+        installed()
+
+    def test_a_pack_teenage_engineering_installed_counts_as_installed(self):
+        """A pack folder in content/dlc without our records (teenage engineering's updater put it there) is installed
+        and on: its .tfw turned on is used up at the next boot, the folder untouched, and the plan goes on."""
+        theirs = self.live / 'samples/theirs.wav'
+        theirs.parent.mkdir(parents=True)
+        theirs.write_bytes(b'theirs')
+        self.save(packs.OP_ENABLE, 'test.tfw', ('test.tfw', None))
+        self.assertEqual(self.boot(), [(1, 2, 'Importing test.tfw'), (2, 2, 'Saving settings')])
+        self.assertFalse((self.inbox / 'test.tfw').exists())
+        self.assertEqual(
+            [p.relative_to(self.live).as_posix() for p in self.live.rglob('*')], ['samples', 'samples/theirs.wav']
+        )
+        self.assertFalse(self.retained.exists() or self.records.exists())
+        for k in row(1):  # home's Content row: the pack, on and not ours
+            self.assertEqual(self.dev.call(ids.KEY, struct.pack('<II', k, 1))[0], ids.S_OK)
+            self.assertEqual(self.dev.call(ids.KEY, struct.pack('<II', k, 0))[0], ids.S_OK)
+        deadline = time.monotonic() + bounds.WAIT_S
+        while not (rows := [x for x in self.sim.log.read_text(errors='replace').splitlines() if '] pack row: ' in x]):
+            self.assertLess(time.monotonic(), deadline, 'the Content page')
+            self.sim.advance(100)
+        self.assertEqual(rows[-1].split('] pack row: ', 1)[1].split(' | ')[:2], ['fixture', '1'])
+
+    def test_the_developers_three_packs_copied_into_the_inbox_show_once_each(self):
+        """#425, the hands-on pass of 2026-12-14 in small: one pack imported and on (fixture), one folder in content/dlc
+        without our records (theirs), then three .tfw copied into the inbox (both packs again, and a new one) and the
+        Content page opened. One pack is one row, by its folder: the two .tfw of packs already here have none and go
+        from the inbox without a plan step; nothing is imported twice. After turning the pack off and two boots, the
+        second boot plans nothing, each pack is still one row, and no .tfw is read again (inbox-packs.json)."""
+        self.save(packs.OP_ENABLE, 'test.tfw', ('test.tfw', None))
+        self.assertEqual(self.boot(), [(1, 2, 'Importing test.tfw'), (2, 2, 'Saving settings')])  # fixture: on
+        theirs = self.root / 'content/dlc/theirs'
+        (theirs / 'samples').mkdir(parents=True)
+        (theirs / 'manifest.json').write_bytes(b'{"folder":"theirs","name":"Theirs"}')
+        (theirs / 'samples/hand.wav').write_bytes(I.SAMPLE)
+
+        def tfw(folder, name):
+            rows = [
+                (I.PREFIX + 'partial_upgrade', b''),
+                (I.PREFIX + 'dlc/%s/manifest.json' % folder, b'{"folder":"%s","name":"%s"}' % (folder.encode(), name)),
+                (I.PREFIX + 'dlc/%s/samples/hand.wav' % folder, I.SAMPLE),
+            ]
+            return I.signed(I.container(I.package(rows)))
+
+        (self.inbox / 'test.tfw').write_bytes(self.data)  # the imported pack's .tfw again
+        (self.inbox / 'theirs.tfw').write_bytes(tfw('theirs', b'Theirs'))  # the unrecorded pack's
+        (self.inbox / 'new.tfw').write_bytes(tfw('newpack', b'New'))
+
+        def rows_are(want):
+            """The Content page opened, until its rows (as it last logged them, sorted) are want."""
+            for k in row(1):  # home's Content row
+                self.assertEqual(self.dev.call(ids.KEY, struct.pack('<II', k, 1))[0], ids.S_OK)
+                self.assertEqual(self.dev.call(ids.KEY, struct.pack('<II', k, 0))[0], ids.S_OK)
+            deadline = time.monotonic() + bounds.WAIT_S
+            while True:
+                lines = [x.split('] ', 1)[1] for x in self.sim.log.read_text(errors='replace').splitlines()]
+                pages = [i for i, x in enumerate(lines) if x.startswith('pack page: ')]
+                shown = []
+                if pages:
+                    first = pages[-1]
+                    while first > 0 and lines[first - 1].startswith('pack row: '):
+                        first -= 1
+                    shown = sorted(x.split(' | ')[0][len('pack row: ') :] for x in lines[first : pages[-1]])
+                if shown == want:
+                    return
+                self.assertLess(time.monotonic(), deadline, shown)
+                self.sim.advance(100)
+
+        def inbox_is(want):
+            deadline = time.monotonic() + bounds.WAIT_S
+            while sorted(p.name for p in self.inbox.iterdir()) != want:
+                self.assertLess(time.monotonic(), deadline, sorted(p.name for p in self.inbox.iterdir()))
+                self.sim.advance(100)
+
+        names = ['New', 'Theirs', 'fixture']  # (the fixture's manifest has no name)
+        rows_are(names)
+        inbox_is(['new.tfw'])  # the two duplicates removed, quietly
+        log = self.sim.log.read_text(errors='replace').splitlines()
+        self.assertEqual([x for x in log if 'usb line: USB: importing' in x], [])  # reading a .tfw is no import
+        self.assertEqual(self.settled(packs.OP_DISABLE, 'fixture'), ids.S_OK)
+        deadline = time.monotonic() + bounds.WAIT_S
+        while self.saved()[0] not in ('', None):
+            self.assertLess(time.monotonic(), deadline, self.saved())
+            self.sim.advance(100)
+        self.assertEqual(self.boot(shown=False), [(1, 1, 'Turning off fixture')])  # no step for a duplicate
+        self.assertEqual(self.boot(shown=False), [])  # the next boot: nothing left to do
+        rows_are(names)
+        inbox_is(['new.tfw'])
+        self.assertNotIn('content: read', '\n'.join(menu_log.live(self.dev)[3]))  # its facts kept: never peeked again
+        listed = {d: sorted(p.name for p in (self.root / d).iterdir()) for d in ('xy-forever/packs', 'content/dlc')}
+        self.assertEqual(listed, {'xy-forever/packs': ['fixture'], 'content/dlc': ['theirs']})  # nothing twice
+        self.assertEqual(sorted(p.name for p in (self.root / 'xy-forever/pack-records').iterdir()), ['fixture'])
+        (self.inbox / 'new.tfw').write_bytes(tfw('other', b'Other'))  # a copy over it: another pack, read anew
+        for k in [xyf_host.KEYS['m1']] * 2:  # back home
+            self.assertEqual(self.dev.call(ids.KEY, struct.pack('<II', k, 1))[0], ids.S_OK)
+            self.assertEqual(self.dev.call(ids.KEY, struct.pack('<II', k, 0))[0], ids.S_OK)
+        rows_are(['Other', 'Theirs', 'fixture'])
+
+    def test_a_delete_mark_goes_with_its_file_or_a_new_copy(self):
+        """A delete mark stays while PLAY boots without the plan. It goes when its .tfw is gone (the next reading of
+        the packs) or when a new copy comes in under its name (an MTP copy): the new copy is not the one marked."""
+        import test_mtp_responder as R
+        import test_sim_mtp_session as T
+
+        def unmarked():
+            deadline = time.monotonic() + bounds.WAIT_S
+            while self.saved()[1]:
+                self.assertLess(time.monotonic(), deadline, self.saved())
+                self.sim.advance(100)
+
+        self.save(packs.OP_DELETE, 'test.tfw', (None, 'test.tfw'))
+        c = T.TunnelClient(self.dev, self.sim)
+        self.assertEqual(c.tunnel(0)[0], ids.S_OK)  # the MTP session (the composite's, on the device)
+        self.assertEqual(c.transaction(0x1002, 1)[0], R.OK)
+        inbox = c.named(c.named()['xy-forever'])['inbox']
+        code, _, _ = c.transaction(0x100C, R.STORAGE, inbox, data=R.object_info('test.tfw', len(self.data)))
+        self.assertEqual((code, c.transaction(0x100D, data=self.data)[0]), (R.OK, R.OK))
+        unmarked()
+        self.save(packs.OP_DELETE, 'test.tfw', (None, 'test.tfw'))
+        (self.inbox / 'test.tfw').unlink()
+        for k in row(1):  # the Content page reads the packs
+            self.assertEqual(self.dev.call(ids.KEY, struct.pack('<II', k, 1))[0], ids.S_OK)
+            self.assertEqual(self.dev.call(ids.KEY, struct.pack('<II', k, 0))[0], ids.S_OK)
+        unmarked()
 
     def space(self):
         """The blobs' bytes (the space a pack's import takes and its delete frees)."""
