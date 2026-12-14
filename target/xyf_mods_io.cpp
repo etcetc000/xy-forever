@@ -80,8 +80,7 @@ inline __attribute__((always_inline)) uint32_t units() {
 }
 const uint32_t slice_units = slice_ms * 390u + slice_ms * 5u / 8u,
                redraw_units = redraw_ms * 390u + redraw_ms * 5u / 8u;
-const uint32_t progress_units = progress_ms * 390u + progress_ms * 5u / 8u,
-               quiet_units = quiet_ms * 390u + quiet_ms * 5u / 8u;
+const uint32_t quiet_units = quiet_ms * 390u + quiet_ms * 5u / 8u;
 // io.path = the parts joined; false when it does not fit (the path is then cut: never used).
 bool path_of(const char* const* parts, uint32_t count) {
     uint32_t n = 0;
@@ -634,6 +633,10 @@ uint32_t converge_once(const char* id) {
 uint32_t converge_entry() { return sv.why == why_once ? index_of(sv.target) : ~0u; }
 
 const m::Progress& progress() { return run; }
+const m::Progress& progress_now() {
+    if (converging()) m::progress(run, xyf::clock::ms_from_units(units() - io.job_units));
+    return run;
+}
 
 m::Effect progress_key(uint32_t k, bool pressed) { return m::progress_key(run, k, pressed); }
 
@@ -732,7 +735,7 @@ uint32_t pack_save(uint32_t what, const char* name) {
     uint32_t had = 0;
     if (!xg::value(pack_view, text_length(pack_view), key, had)) { // this base's first save: its enabled packs stay on
         if (usb_service::page_claim()) return xyf::usbp::s_busy;
-        const uint32_t code = usb_service::pack_scan(pk_actual);
+        const uint32_t code = usb_service::pack_scan_now(pk_actual);
         if (code) return code;
         for (uint32_t k = 0; k != pk_actual.count; ++k)
             if (pk_actual.packs[k].kind == xpk::k_enabled && !pack_edit(pe_on, base, pk_actual.packs[k].id))

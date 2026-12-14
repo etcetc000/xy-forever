@@ -256,7 +256,7 @@ void home_os_start(bool dev, const uint8_t* image, uint32_t bytes);
 // #349: the greet flag's address when the image holds a known greet site with the flag 0 at load, else 0.
 uint32_t greet_flag(const uint8_t* image, uint32_t bytes);
 uint32_t home_pump();
-// #144: the menu loop's pause after a pass (us): 5 ms, shorter while MTP traffic is active. drawn(start): a redraw
+// #144: the menu loop's pause after a pass (us): 5 ms, shorter while MTP traffic is active; #416: 0 while a job works. drawn(start): a redraw
 // that began at start (cycles), counted in MTP's timing while that traffic is active.
 uint32_t menu_pause_us();
 #if defined(XYF_FRAME_LOG)
@@ -289,6 +289,10 @@ bool mtp_seen();
 // 188: the marks the screen shows: bit 0 host_seen (USB), bit 1 mtp_seen (MTP; 0 without the composite).
 uint32_t host_marks();
 const char* host_activity();
+// #416: host work the screen shows moving (with its activity line): a file the host writes (staged or streamed, its
+// read-back included) or a pack it imports (packs.manage; a boot plan's has the progress screen). done of total (total
+// 0: not known); false: none.
+bool host_progress(uint32_t& done, uint32_t& total);
 const char* version_label();
 const char* image_label();
 #if defined(XYF_USB_FILE_WRITE)
@@ -408,7 +412,8 @@ uint32_t applied_store(const char* text, uint32_t length);
 uint32_t setup_store(bool done);
 // #290: the boot plan (xyf_mods_io's converge sequence). plan_progress: its step (1-based) of steps and the step's
 // label, which every job.status reply carries (0, 0, "": no plan runs). The pack steps (xyf_pack_plan.hpp;
-// usb_service_pack_plan.ipp): pack_scan reads the packs on the device into a (s_ok, or the failed request's status);
+// usb_service_pack_plan.ipp): pack_scan reads the packs on the device into a (s_ok, or the failed request's status;
+// #416: s_busy until it is read, a step a call: call again with the same a; pack_scan_now: all of it at once);
 // pack_job_start starts one step (op of pack p; link: an import then links it): s_ok, s_busy (ask again) or why not;
 // pack_job_view follows it (state 1 running, 2 ended; error 0 or a switch's e_content with status its cause; done,
 // total: the import's files; folder: the pack's folder, an import's once it is published).
@@ -419,6 +424,7 @@ struct PackJobView {
     const char* folder;
 };
 uint32_t pack_scan(xyf::packs::Actual& a);
+uint32_t pack_scan_now(xyf::packs::Actual& a);
 uint32_t pack_job_start(uint32_t op, const xyf::packs::Pack& p, uint32_t link);
 void pack_job_view(PackJobView& v);
 // #291: STOP in a pack step: an import pauses (what is extracted stays, the next import of it resumes), a delete's

@@ -33,6 +33,9 @@ void starting_name() {
 // shows it: it redraws when the image's hash settles (image_label's pointer changes) while it is open.
 volatile uint32_t usb_drawn __attribute__((section(".data"))) = 0;
 const char* volatile usb_drawn_line __attribute__((section(".data"))) = 0;
+volatile bool busy_drawn __attribute__((section(".data"))) = false; // #416: the host work's bar drawn
+bool frame_due(uint32_t every);
+extern const uint32_t host_frame_ms;
 const char* volatile image_drawn __attribute__((section(".data"))) = 0;
 volatile uint32_t menu_screen __attribute__((section(".data"))) = 0;
 #if defined(XYF_SETTINGS)
@@ -42,8 +45,10 @@ bool usb_view_changed() {
 #if defined(XYF_SETTINGS)
     if (xy_forever::usb_service::trust_prompt() != (trust_drawn != 0)) return true;
 #endif
-    return xy_forever::usb_service::host_marks() != usb_drawn ||
-           xy_forever::usb_service::host_activity() != usb_drawn_line ||
+    uint32_t done, total;
+    const bool busy = xy_forever::usb_service::host_progress(done, total);
+    return xy_forever::usb_service::host_marks() != usb_drawn || busy != busy_drawn ||
+           (busy && frame_due(host_frame_ms)) || xy_forever::usb_service::host_activity() != usb_drawn_line ||
            (xyf::menu::about_shown(app) && xy_forever::usb_service::image_label() != image_drawn);
 }
 #endif
@@ -86,13 +91,23 @@ void draw_screen(uint16_t* fb) {
     usb_drawn = marks;
     usb_drawn_line = activity;
     namespace U = xy_forever::usb_service;
-    const Chrome chrome = {U::version_label(), (marks & 1u) != 0, activity, (marks & 2u) != 0, U::image_label()};
+    uint32_t done = 0, total = 0;
+    const bool busy = U::host_progress(done, total); // #416: its bar moves (a frame every host_frame_ms)
+    busy_drawn = busy;
+    const Chrome chrome = {U::version_label(),
+                           (marks & 1u) != 0,
+                           activity,
+                           (marks & 2u) != 0,
+                           U::image_label(),
+                           busy ? ((xyf::clock::ms() * 123u) >> 13) + 1u : 0u,
+                           done,
+                           total};
     image_drawn = chrome.image;
 #else
-    const Chrome chrome = {"", false, 0, false, ""};
+    const Chrome chrome = {"", false, 0, false, "", 0, 0, 0};
 #endif
     if (crash_shown) {                               // key_ui_crash.ipp: the marks off (USB no longer answers)
-        const Chrome still = {chrome.version, false, 0, false, chrome.image};
+        const Chrome still = {chrome.version, false, 0, false, chrome.image, 0, 0, 0};
 #if defined(XYF_SETTING_OPTIONS)
         xyf::crash::draw(fb, crash_text, &still);        // #187: in the frame; #387: the cause and address big
 #else
@@ -145,7 +160,7 @@ void draw_screen(uint16_t* fb) {
 #endif
 #if defined(XYF_MODS_PAGE)
     } else if (xy_forever::mods_io::converging()) {   // #197: the progress screen, from the home menu
-        xyf::mods::draw_progress(fb, xy_forever::mods_io::progress(), &chrome, mods_frame);
+        xyf::mods::draw_progress(fb, xy_forever::mods_io::progress_now(), &chrome, mods_frame); // #416: as of now
         return;
     } else if (page_shown()) {
         log_shown(xyf::mods::bottom_line(xy_forever::mods_io::page()));
@@ -195,6 +210,17 @@ void sample(uint32_t value, uint32_t& last, uint32_t& low, uint32_t& high) {
     if (value > high) high = value;
 }
 
+// #416: when the last frame was sent (cycles_div1024), and a present is running (a wait inside it draws nothing).
+uint32_t presented_at __attribute__((section(".data"))) = 0;
+volatile uint32_t presenting __attribute__((section(".data"))) = 0;
+// #416: a plan's progress screen: a frame every frame_ms, about 25 a second, each 17.5 ms of B's time (the whole
+// present: its draw and the stock transfer's wait for the display DMA), most of them while B waits on A anyway. Host
+// work (usb_service::host_progress): every host_frame_ms, as B's own time sets the transfer's pace there (at 40 ms a
+// 27 MiB write took 45% longer).
+const uint32_t frame_ms = 40;
+extern const uint32_t host_frame_ms = 500;
+bool frame_due(uint32_t every) { return ms_since(presented_at) >= every; }
+
 // Finish the previous frame (stock wait clears the busy flag on DMA done),
 // then draw the screen and send it: the stock transfer returns once its DMA is done.
 void present() {
@@ -205,6 +231,7 @@ void present() {
         ++r.present_skips;
         return;
     }
+    presenting = 1;
     wait_dma();
     if (byte(smc_dma_active)) {     // DMA idle without a done bit: flag is stale
         *reinterpret_cast<volatile uint8_t*>(smc_dma_active) = 0;
@@ -219,6 +246,8 @@ void present() {
     const uint32_t drawn = cycles_div1024();
     transfer();
     const uint32_t sent = cycles_div1024();
+    presented_at = sent;
+    presenting = 0;
     if (byte(smc_dma_active)) ++r.presents;
     ++f.presents;
     sample(drawn - drawing, f.draw_last, f.draw_min, f.draw_max);
