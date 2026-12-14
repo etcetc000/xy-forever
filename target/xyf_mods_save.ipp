@@ -19,7 +19,8 @@ enum SaveStage : uint32_t {
     sv_failed,
     sv_adopting,
     sv_content_set,
-    sv_tidying,
+    sv_previous, // #407: the previous OS added (adopt_previous)
+    sv_finding,  // #407: what the first start found (adopt_found)
     sv_pack_scan,    // #290: the packs on the device read, the pack steps planned
     sv_pack_step,    // the next pack step started
     sv_pack_running, // it runs
@@ -35,12 +36,16 @@ enum SaveStage : uint32_t {
 // record made for the record step (length bytes in io.buffer).
 struct Save {
     uint32_t stage, job, serial, why, ops, unverified, count, expanded, safe, length, adopted, looked, failed;
-    uint32_t checked, tidied, restored; // #334: the first start's cleanup: files removed, op1_factory.json put back
+    // #407: the first start's previous OS (0 not looked at, 1 its job runs, 2 added, 3 none) and what it found (0 not
+    // read, 1 its job runs, 2 read); no_stock: why no OS 1.2.1 entry was added (the adoption's error: 4 no file, 10
+    // another os.ldr)
+    uint32_t previous, found, no_stock;
     // #290: the boot plan: the stage check() chose for the mods (after the pack steps), the next pack step, the
     // plan's steps (the pack steps, then build, switch, record) and the one running (job.status, the progress screen)
     uint32_t next, pack_at, plan_steps, step_now;
     // #289: cset: the base's content set from check() (0 not looked at, 1 its job runs, 2 written, 3 skipped); setup:
-    // the setup's record written this sequence; setup_at: the setup's step shown (job.status); ask: its question due
+    // the setup's record written this sequence; setup_at: the setup's step shown (job.status); ask: it ended (its
+    // record "done" due)
     uint32_t cset, setup, setup_at, ask;
     // #291: marked: the plan's record says it is unfinished (written or found this sequence); stay: STOP came in a
     // step that goes on to the end (a build's commit, the switch, the record): no boot after it, the menu; stopping:
@@ -70,6 +75,7 @@ xpk::Plan pk_plan XYF_DATA = {};
 char pk_label[xpk::label_bytes] XYF_DATA = {};
 const char* pk_title XYF_DATA = 0; // the sequence's own title, back after the pack steps
 static const char firmware[] = "/yaffs2/xy-forever/firmware/";
+static const char adopt_id[] = "opxy-121", previous_id[] = "previous"; // #178; #407: the previous OS
 uint32_t index_of(const char* id) {
     const xyf::catalog::Catalog* c = xyf_boot::catalog();
     for (uint32_t i = 0; c && id[0] && i != c->count; ++i)
@@ -82,13 +88,20 @@ bool installed(uint32_t i) {
     return c && i < c->count && (c->items[i].flags & xyf::catalog::flag_usable) &&
            !(c->items[i].flags & xyf::catalog::flag_content_missing);
 }
-// The base of the configuration: the record's when it is a stock entry of the library, else base_entry().
-const char* config_base() {
+// #407: library entry i boots alone (an image, not an assembled mod set): a base.
+bool is_base(uint32_t i) {
     const xyf::catalog::Catalog* c = xyf_boot::catalog();
-    const uint32_t i = rec.state == xg::present ? index_of(rec.base) : ~0u;
-    if (c && i < c->count && c->items[i].kind == xyf::store::kind_official &&
-        (c->items[i].flags & (xyf::catalog::flag_usable | xyf::catalog::flag_content_missing)))
-        return c->items[i].id;
+    return c && i < c->count &&
+           (c->items[i].flags & (xyf::catalog::flag_usable | xyf::catalog::flag_content_missing)) &&
+           !(c->items[i].flags & (xyf::catalog::flag_mod_set | xyf::catalog::flag_invalid_record));
+}
+// The base of the configuration: the record's when it is a base of the library, else the default when it is one (#407:
+// the previous OS the first start made the default), else base_entry().
+const char* config_base() { // #407: a base picked (base_next) and not read back yet, else the record's
+    const xyf::catalog::Catalog* c = xyf_boot::catalog();
+    const uint32_t i = base_next[0] ? index_of(base_next) : rec.state == xg::present ? index_of(rec.base) : ~0u;
+    if (is_base(i)) return c->items[i].id;
+    if (c && is_base(c->default_index)) return c->items[c->default_index].id;
     return base_entry();
 }
 #include "xyf_mods_config.ipp"
@@ -176,8 +189,8 @@ void plan_step(const char* label, bool titled = false) {
 #endif
 }
 // #289: the setup's step i of setup_steps begins (once each; a resumed setup passes the done ones at once): job.status,
-// the menu log and the progress screen's title say which. The last, the question, is setup_question's.
-static const uint32_t setup_steps = 5;
+// the menu log and the progress screen's title say which.
+static const uint32_t setup_steps = 4;
 void setup_step(uint32_t i, const char* label) {
     if (sv.why != why_adopt || sv.setup_at >= i) return;
     sv.setup_at = i;
@@ -257,7 +270,8 @@ uint32_t start_build(uint8_t which) {
     return 1;
 }
 uint32_t adopt(const char* base);
-uint32_t tidy();
+uint32_t adopt_previous();
+uint32_t found();
 uint32_t content_set();
 // #289: the setup's record, "state=running", its first write (a cut after it resumes the setup at the next start).
 uint32_t setup_mark() {
@@ -286,18 +300,13 @@ bool cset_due(const char* base) {
     return path_of(parts, 3) && !present(io.path) && io.why == s_ok &&
            usb_service::content_set_check(base, why) == s_ok && !why;
 }
-// #289: the setup's record says it is running (setup_path, else its .old: a cut mid-replace).
-bool setup_running() {
+// #289, #407: the first start's setup is due: its record (setup_path, else its .old: a cut mid-replace) says it is
+// running, or there is no record and no base.
+bool setup_due() {
     uint32_t bytes = 0;
-    if (!read_text(xc::setup_path, bytes) && (io.why != xyf::usbp::s_not_found || !read_text(xc::setup_old, bytes)))
-        return false;
-    return xc::setup_running(io.buffer, bytes);
-}
-bool tidy_due(const char* base) {
-    if (sv.checked || !installed(index_of(base)) || usb_service::content_unfinished()) return false;
-    uint8_t record[fc::record_bytes];
-    const fc::Reply r = fc::stat(xyf::content::cleanup_note, record);
-    return !r.outcome && r.value < 0 && r.error == fc::enoent;
+    if (read_text(xc::setup_path, bytes) || (io.why == xyf::usbp::s_not_found && read_text(xc::setup_old, bytes)))
+        return xc::setup_running(io.buffer, bytes);
+    return io.why == xyf::usbp::s_not_found && !config_base();
 }
 // The inputs (the saved record, with safe= as asked), the actual state, the plan.
 uint32_t check() {
@@ -316,11 +325,19 @@ uint32_t check() {
     if (sv.why == why_restore && !(have && (rec.count || rec.safe))) return fail("No Open-XY setup to restore.");
     if (sv.why == why_adopt && !sv.setup) return setup_mark(); // #289: the setup's first write
     setup_step(1, "Checking the OS");
+    if (sv.why == why_adopt) { // #407: OS 1.2.1 from upgrade/, the OS the device ran before, then what it found
+        if (!sv.adopted && index_of(adopt_id) == ~0u) return adopt(0);
+        if (!sv.previous && index_of(previous_id) == ~0u) return adopt_previous();
+        if (!sv.found) return found();
+    }
     const char* base = config_base();
     const xyf::catalog::Catalog* c = xyf_boot::catalog();
+    if (!base && sv.why == why_adopt) { // #407: nothing to boot: the setup ends, the menu says so
+        sv.stage = sv_boot;
+        return 1;
+    }
     if (!base || (!have && !(c && c->default_index < c->count))) return adopt(base); // #178: nothing to boot yet
-    setup_step(2, "Adding OS 1.2.1 to the library");
-    if (tidy_due(base)) return tidy();
+    setup_step(2, "Adding firmware to the library");
     if (cset_due(base)) { // #289: the base's content set, before anything reads it
         copy(sv.base, base, sizeof(sv.base));
         sv.cset = 1;
@@ -522,10 +539,9 @@ uint32_t pack_running() { return 0; }
 // stock updater's own os.ldr (usb_service adopt_start: hashed, copied, read back, renamed in), or only the stock
 // entry there made the default; then the check again. Once per sequence (sv.adopted: 2 copied, 1 only the default).
 // No catalog (A's library unread): nothing adopted; the adoption itself refuses a library A could not list (e_list).
-static const char adopt_id[] = "opxy-121", reinstall[] = " Reinstall official OS 1.2.1, then start again.";
 static const char unread_library[] = "Failed: the library could not be read.";
 uint32_t adopt(const char* base) {
-    if (sv.adopted) return fail(prefix(), "no stock OP-XY firmware in the library.");
+    if (sv.adopted) return fail(prefix(), "no OS in the library.");
     if (!xyf_boot::catalog()) return fail(unread_library);
     if (usb_service::adopt_start(base ? base : adopt_id, base ? usb_service::adopt_default : usb_service::adopt_copy) !=
         s_ok)
@@ -547,15 +563,22 @@ uint32_t adopting() {
         run.job_phase = v.phase;
         run.job_done = v.done;
         run.job_total = v.total;
-        if (v.phase >= 5) setup_step(2, "Adding OS 1.2.1 to the library"); // checked: copying
+        if (v.phase >= 5) setup_step(2, "Adding firmware to the library"); // checked: copying
         return moved(phase);
     }
-    if (v.id == sv.job && v.state == 2 && v.phase == 8) { // the catalog fetched again: the light check
+    if (v.id == sv.job && v.state == 2 && v.phase == 8) { // the catalog fetched again: the check
         if (usb_service::page_claim() || !xyf_boot::catalog()) return moved(false);
-        return tidy();
+        sv.stage = sv_check;
+        return 1;
     }
-    if (v.error == 4) return fail("No official OS 1.2.1 found.", reinstall);
-    if (v.error == 10) return fail("OS file is not official 1.2.1.", reinstall);
+    if (sv.why == why_adopt && (v.error == 4 || v.error == 10)) { // #407: no OS 1.2.1 in upgrade/: no entry, go on
+        sv.adopted = 3;
+        sv.no_stock = v.error;
+        sv.stage = sv_check;
+        return 1;
+    }
+    if (v.error == 4) return fail("No OS 1.2.1 in upgrade/: no OS 1.2.1 entry.");
+    if (v.error == 10) return fail("upgrade/'s OS is not OS 1.2.1: no OS 1.2.1 entry.");
     if (v.error == 17 && v.status == xyf::usbp::s_state)
         return fail("Failed: library entry ", adopt_id, " is incomplete: remove it.");
     if (v.error == 8) return fail(unread_library); // firmware/ID there, but not in A's catalog
@@ -563,40 +586,101 @@ uint32_t adopting() {
     m::decimal(d, v.error);
     return fail("Failed: OS 1.2.1 could not be added to the library (", d, ").");
 }
-// #334: after the adoption, the light check of the content (usb_service adopt_tidy): another tool's files (Open-XY's)
-// removed and the official op1_factory.json put back, without reading the content; then the check.
-uint32_t tidy() {
-    const char* base = config_base();
-    if (usb_service::adopt_start(base ? base : adopt_id, usb_service::adopt_tidy) != s_ok)
-        return fail(prefix(), "the content could not be checked.");
+// #407: the OS the device ran before XY Forever (/yaffs2/previous-os.ldr, which the install page moved there) added as
+// library entry "previous" with the content as found, and made the default (usb_service adopt_previous). None there,
+// or it is OS 1.2.1 or an XY Forever image: no entry, the setup goes on.
+uint32_t adopt_previous() {
+    if (usb_service::adopt_start(previous_id, usb_service::adopt_previous) != s_ok)
+        return fail(prefix(), "the previous OS could not be added.");
     usb_service::JobView v;
     usb_service::job_view(v);
     sv.job = v.id;
-    sv.stage = sv_tidying;
-    run.title = "Checking OS 1.2.1 content";
+    sv.previous = 1;
+    sv.stage = sv_previous;
     run.job_done = run.job_total = 0;
     return 1;
 }
-uint32_t tidying() {
+uint32_t previous_adding() {
     usb_service::JobView v;
     usb_service::job_view(v);
     if (v.state == 1 && v.id == sv.job) {
         const bool phase = v.phase != run.job_phase;
         run.job_phase = v.phase;
+        run.job_done = v.done;
+        run.job_total = v.total;
+        if (phase && v.phase >= 5) setup_step(2, "Adding firmware to the library");
         return moved(phase);
     }
     if (v.id == sv.job && v.state == 2 && v.phase == 8) {
-        if (usb_service::page_claim()) return moved(false);
-        usb_service::adopt_tidied(sv.tidied, sv.restored);
-        sv.checked = 1;
+        if (usb_service::page_claim() || !xyf_boot::catalog()) return moved(false);
+        sv.previous = 2;
         sv.stage = sv_check;
         return 1;
     }
-    if (v.error == 8 && v.status == xyf::usbp::s_refused) return fail(prefix(), "content is not a folder.");
-    if (v.error == 22) return fail(prefix(), "op1_factory.json can't be repaired. Copy in OS 1.2.1's own.");
+    if (v.error == 4 || v.error == 9) { // none, or not another OS: with no OS 1.2.1 either, nothing boots
+        if (sv.no_stock) return fail("No OS found: put OS 1.2.1 in upgrade/, then start again.");
+        sv.previous = 3;
+        sv.stage = sv_check;
+        return 1;
+    }
     char d[12];
     m::decimal(d, v.error);
-    return fail("Failed: the content could not be checked (", d, ").");
+    return fail("Failed: the previous OS could not be added (", d, ").");
+}
+// #407: found.json's differs into found_differ, 1 or 0 (its exact layout: native json Writer).
+void read_found() {
+    uint32_t bytes = 0;
+    found_differ = ~0u;
+    if (!read_text(xyf::content::found_note, bytes)) return;
+    static const char key[] = "\"differs\":";
+    const char* t = reinterpret_cast<const char*>(io.buffer);
+    for (uint32_t at = 0; at + sizeof(key) <= bytes; ++at) {
+        uint32_t k = 0;
+        while (key[k] && t[at + k] == key[k]) ++k;
+        if (key[k]) continue;
+        found_differ = t[at + k] == 't';
+        return;
+    }
+}
+// #407: what the first start found (usb_service adopt_found): OS 1.2.1's content set (its files as they are), the
+// previous entry's saved official copies, xy-forever/found.json.
+uint32_t found() {
+    if (usb_service::adopt_start(adopt_id, usb_service::adopt_found) != s_ok)
+        return fail(prefix(), "the content could not be read.");
+    usb_service::JobView v;
+    usb_service::job_view(v);
+    sv.job = v.id;
+    sv.found = 1;
+    sv.stage = sv_finding;
+    run.job_phase = run.job_done = run.job_total = 0;
+    return 1;
+}
+uint32_t finding() {
+    usb_service::JobView v;
+    usb_service::job_view(v);
+    if (run.cancel == 1 && v.state == 1 && v.id == sv.job && usb_service::adopt_stop() != xyf::usbp::s_state) {
+        run.cancel = 2;
+        usb_service::job_view(v);
+    }
+    if (v.state == 1 && v.id == sv.job) {
+        const bool phase = v.phase != run.job_phase;
+        run.job_phase = v.phase;
+        run.job_done = v.done;
+        run.job_total = v.total;
+        if (phase) setup_step(2, "Adding firmware to the library");
+        return moved(phase);
+    }
+    if (v.id == sv.job && v.state == 2 && v.phase == 8) {
+        if (usb_service::page_claim() || !xyf_boot::catalog()) return moved(false);
+        read_found();
+        sv.found = 2;
+        sv.stage = sv_check;
+        return 1;
+    }
+    if (run.cancel && v.error == 19) return stopped();
+    char d[12];
+    m::decimal(d, v.error);
+    return fail("Failed: the content could not be read (", d, ").");
 }
 // #183: the build's base needs its content set (firmware/<base>/content.sha256, firmware.version): an OS 1.2.1 entry
 // the web install adopted has none, so the adoption job's content mode makes it from the live official content first
@@ -670,10 +754,8 @@ uint32_t content_setting() {
         sv.stage = sv_switch;
         return 1;
     }
-    if (v.error == 9) return fail(prefix(), "the base is not official OS 1.2.1 (mods need its content).");
+    if (v.error == 9) return fail(prefix(), "the base is not OS 1.2.1 (mods need its content).");
     if (v.error == 15) return fail(prefix(), "mods' content is installed; the base has no content set.");
-    if (v.error == 22) return fail(prefix(), "op1_factory.json can't be repaired. Copy in OS 1.2.1's own."); // #331
-    if (v.error == 10 || v.error == 7) return fail(prefix(), "the content is not official OS 1.2.1's.");
     char d[12];
     m::decimal(d, v.error);
     return fail("Failed: the base's content set could not be written (", d, ").");
@@ -839,7 +921,7 @@ uint32_t packs_pick(bool now) {
     else if (have) text[saved - text + n] = 0;
     xg::Record r;
     xg::clear(r, xg::present);
-    copy(r.base, have ? rec.base : base, sizeof(r.base));
+    copy(r.base, base_next[0] ? base_next : have ? rec.base : base, sizeof(r.base));
     copy(r.profile, have ? rec.profile : "", sizeof(r.profile));
     copy(r.generation, have ? rec.generation : "", sizeof(r.generation));
     copy(r.built, have ? rec.built : "", sizeof(r.built));
@@ -930,7 +1012,8 @@ uint32_t converge_follow() {
     case sv_build: return building();
     case sv_adopting: return adopting();
     case sv_content_set: return content_setting();
-    case sv_tidying: return tidying();
+    case sv_previous: return previous_adding();
+    case sv_finding: return finding();
     case sv_setup_marking: { // #289
         usb_service::JobView v;
         usb_service::job_view(v);

@@ -184,7 +184,7 @@ void bind_flow(nb::module_ m) {
         cat.default_index = 1;
         const char* ids[] = {"granular", "opxy-121", "opxy-125", "noimage"};
         const char* names[] = {"open-xy: granular", "OP-XY 1.2.1", "OP-XY 1.2.5", "My test build"};
-        const uint8_t kinds[] = {2, 1, 1, 3}, flags[] = {7, 1, 1, 0};
+        const uint8_t kinds[] = {2, 1, 1, 3}, flags[] = {7 | 32, 1, 1, 0}; // granular: a mod set (#407)
         for (unsigned i = 0; i != 4; ++i) {
             std::strcpy(cat.items[i].id, ids[i]);
             std::strcpy(cat.items[i].name, names[i]);
@@ -224,7 +224,6 @@ void bind_flow(nb::module_ m) {
         return nb::make_tuple(unsigned(flow_state.settings_section), unsigned(menu::settings_row(flow_state)),
                               unsigned(flow_state.entry), unsigned(flow_state.setting_pick));
     });
-    m.def("flow_setup", [] { menu::open_setup(flow_state); }); // #289: the first start's question
     m.def("flow_storage", [](unsigned view) { flow_state.storage = view; });      // 193: xyf::menu::StorageView
     m.def("flow_draw", [](nb::handle fb, CStr status) { menu::draw(Frame(fb), flow_state, status, &bridge_chrome); });
     // the saved configuration as xyf_mods_io::menu_state sets it (#197: pending, the first row's note).
@@ -335,6 +334,7 @@ void bind_flow(nb::module_ m) {
         flow_state.base_off = off;
     });
     m.def("flow_item_flags", [](unsigned index, unsigned flags) { cat.items[index].flags = uint8_t(flags); });
+    m.def("flow_differ", [](unsigned differ) { flow_state.differ = differ; }); // #407: found.json's differs (~0u: none)
     m.def("flow_base_state",
           [] { return nb::make_tuple(unsigned(flow_state.base_selected), unsigned(flow_state.base_fact)); });
 }
@@ -475,7 +475,7 @@ void bind_mods(nb::module_ m) {
         return page.base_other;
     });
     m.def("mods_needs_os", [] { return bytes_or_none(page.needs_os); });
-    m.def("mods_facts", [] {   // the selected package's
+    m.def("mods_facts", [] { // the selected package's
         const mods::Package& p = page.packages[page.selected < page.count ? page.selected : 0];
         return nb::make_tuple(nb::bytes(mods::text_at(page, p.version)), nb::bytes(mods::text_at(page, p.author)),
                               nb::bytes(mods::runs_on(page, p)), mods::available(page, p));
@@ -511,7 +511,7 @@ void bind_mods(nb::module_ m) {
     });
     m.def("mods_job", [](unsigned job, unsigned phase, unsigned done, unsigned total, CStr name, unsigned cancelling,
                          unsigned commit) {
-        if (!progress_shown) run.note[0] = 0;               // as xyf_mods_io start
+        if (!progress_shown) run.note[0] = 0; // as xyf_mods_io start
         if (!progress_shown || run.job != job) run.bar = run.bar_step = run.bar_since = 0;
         progress_shown = true;
         run.job = job;
@@ -542,7 +542,7 @@ void bind_mods(nb::module_ m) {
     m.def("mods_stage_ms", [](unsigned i) { return unsigned(mods::stage_ms(i)); });
 }
 
-}  // namespace
+} // namespace
 
 void bind_ui(nb::module_ m) {
     bind_screens(m);

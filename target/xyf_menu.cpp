@@ -40,7 +40,7 @@ void rescan(State& s, const catalog::Catalog* catalog) {
     const uint32_t entry = s.entry, section = s.settings_section, pack = s.pack_selected, op = s.pack_op;
     const uint32_t change = s.changes_selected, base = s.base_selected, fact = s.base_fact;
     const char *const note = s.settings_note, *const result = s.pack_result, *const said = s.changes_note;
-    const bool hold = s.hold, timed = s.hold_timed, setup = s.setup;
+    const bool hold = s.hold, timed = s.hold_timed;
     const uint32_t since = s.hold_since, fill = s.hold_fill;
     uint8_t rows[settings::sections + settings::rows];
     for (uint32_t i = 0; i != settings::sections; ++i) rows[i] = s.settings_rows[i];
@@ -58,7 +58,6 @@ void rescan(State& s, const catalog::Catalog* catalog) {
     s.settings_note = note;
     s.settings_section = section;
     s.setting_back = back;
-    s.setup = setup;
     s.changes_selected = change; // (the caller's next pass clamps it to the list)
     s.changes_note = said;
     s.base_selected = base;
@@ -119,10 +118,10 @@ uint32_t settings_sections(const State& s, uint32_t* sections) {
     return n;
 }
 
-uint32_t bases(const State& s, uint32_t* rows) {
+uint32_t bases(const State& s, uint32_t* rows) { // #407: every firmware that boots alone (not a mod set)
     uint32_t n = 0;
     for (uint32_t i = 0; s.catalog && i != s.catalog->count && n != max_bases; ++i)
-        if (s.catalog->items[i].kind == store::kind_official) rows[n++] = i;
+        if (!(s.catalog->items[i].flags & (catalog::flag_mod_set | catalog::flag_invalid_record))) rows[n++] = i;
     return n;
 }
 
@@ -158,14 +157,6 @@ uint32_t setting_value(const State& s, uint32_t row) {
     return row < settings::rows ? s.setting_value[row] : ~0u;
 }
 
-void open_setup(State& s) {
-    s.settings_section = settings::section_startup;
-    s.settings_rows[settings::section_startup] = 0;   // Menu at power-on
-    s.setting_back = Screen::settings;
-    s.screen = Screen::setting;
-    s.setup = true;
-}
-
 namespace {
 // m4 pressed where holding it deletes, undoes or uninstalls: the band from the next pass (hold_step).
 Action hold_begin(State& s) {
@@ -177,21 +168,15 @@ Action hold_begin(State& s) {
 // #187: the Settings pages. Their columns: the section (Settings only), the setting, its value; knob n turns column n
 // from the page's first. A list's knob moves its selection (clamped) and its click goes into the selected item; a
 // value's knob sets the value at once (a turn: the next or previous, clamped; a click: the next, wrapping). m1 back;
-// m4 answers the first start's question. -, +, PLAY and STOP do nothing. #318: the Uninstall page (About's last row,
-// knob 2's push there; knob 1's on a section's page): holding m4 to the end of its band uninstalls (hold_step); m1 back.
+// -, +, PLAY and STOP do nothing. #318: the Uninstall page (About's last row, knob 2's push there; knob 1's on a
+// section's page): holding m4 to the end of its band uninstalls (hold_step); m1 back.
 Action settings_key(State& s, uint32_t k) {
     if (k == key_track1) { // m1: back
         s.settings_note = 0;
         s.screen = s.screen == Screen::settings ? home(s) :
                    s.screen == Screen::section  ? Screen::settings :
                                                   s.setting_back; // a setting's page, Uninstall's
-        s.setup = false;
         return Action::redraw;
-    }
-    if (k == key_track1 + 3 && s.setup) { // m4: the question's answer
-        s.setup = false;
-        s.screen = home(s);
-        return Action::setup_done;
     }
     if (s.screen == Screen::uninstall) {
         if (k != key_track1 + 3 || s.shift_held) return Action::none;
@@ -267,8 +252,9 @@ Action changes_key(State& s, uint32_t k) {
     return clamp_turn(s.changes_selected, s.changes_shown - 1, k);
 }
 // #187: Firmware (base . running / boots next) and a base's own page (its facts): knob 1 turns the list (clamped), its
-// push opens the base's page; m1 back. Picking the base that boots next (knob 2) comes with base switching (#188).
-// -, +, PLAY, STOP and the other knobs do nothing.
+// push opens the base's page; m1 back. #407: knob 2 (turned or pushed) on a row that can boot picks it as the base
+// the next boot starts (pick_base; m4 then boots it, its content put back). -, +, PLAY, STOP and the other knobs do
+// nothing.
 Action firmware_key(State& s, uint32_t k) {
     const bool list = s.screen == Screen::firmware;
     if (k == key_track1) {
@@ -281,6 +267,11 @@ Action firmware_key(State& s, uint32_t k) {
         s.screen = Screen::base;
         s.base_fact = 0;
         return Action::redraw;
+    }
+    if (list && s.base_selected < n && (k == key_knob1 + 1 || ((k & key_turn) && turn_knob(k) == 2)) &&
+        (s.catalog->items[rows[s.base_selected]].flags & (catalog::flag_usable | catalog::flag_content_missing))) {
+        s.entry = rows[s.base_selected];
+        return Action::pick_base;
     }
     if (!knob1_turn(k)) return Action::none;
     if (!list) return clamp_turn(s.base_fact, base_facts - 1, k);
@@ -368,14 +359,31 @@ const char* storage_refusal(const State& s) {
                                               "Storage is still starting.";
 }
 #if defined(XYF_SETTING_OPTIONS)
+// #407: knob 2 turned on home's firmware row: the next (or previous) base that can boot, clamped, picked as the
+// Firmware page's knob 2 picks one (pick_base).
+Action base_step(State& s, bool down) {
+    uint32_t rows[max_bases];
+    const int n = int(bases(s, rows)), step = down ? 1 : -1;
+    int at = down ? -1 : n;
+    for (int i = 0; i != n; ++i)
+        if (s.firmware == &s.catalog->items[rows[i]]) at = i;
+    for (int i = at + step; i >= 0 && i < n; i += step)
+        if (s.catalog->items[rows[i]].flags & (catalog::flag_usable | catalog::flag_content_missing)) {
+            s.entry = rows[i];
+            return Action::pick_base;
+        }
+    return Action::none;
+}
 // Home (#187): knob 1 turns the rows, its click goes into the selected one; m4 boots, SHIFT + m4 boots safe. Values
-// are read-only here, and PLAY, STOP, - / + and the other knobs do nothing.
+// are read-only here but the firmware row's (#407: knob 2 turns it, base_step); PLAY, STOP, - / + and the other knobs
+// do nothing.
 Action home_key(State& s, uint32_t k) {
     uint32_t rows[main_items];
     const uint32_t n = home_rows(s, rows), at = home_index(s, rows, n);
     if (k & key_turn) {
-        if (turn_knob(k) != 1) return Action::none;
         const bool down = (k & ~(key_turn | knob_bits)) == key_plus;
+        if (turn_knob(k) == 2 && rows[at] == item_firmware && !storage_down(s)) return base_step(s, down);
+        if (turn_knob(k) != 1) return Action::none;
         const uint32_t to = down ? (at + 1 < n ? at + 1 : at) : (at ? at - 1 : 0);
         if (rows[to] == s.main_selected) return Action::none;
         s.main_selected = rows[to];

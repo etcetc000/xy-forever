@@ -13,7 +13,7 @@ import type { StepState } from '@/components/checklist.tsx';
 import { PageHeader } from '@/components/page-header.tsx';
 import { useConnection } from '../connection.ts';
 import { findDevice, toManage } from '../detect.ts';
-import { canConnect, openDevice } from '../device.ts';
+import { askNotice, canConnect, openDevice } from '../device.ts';
 import { OFFICIAL_121_TFW, OFFICIAL_UPDATE_GUIDE, STOCK_KB, STOCK_PATH } from '../install/checks.ts';
 import { STALL_MS, computerOf, installFlow } from '../install/checklist.ts';
 import type { Group, InstallDeps, InstallFlow, Lease, View } from '../install/checklist.ts';
@@ -25,7 +25,18 @@ function own(): Lease | null {
   const { client } = useConnection.getState();
   return client?.connected ? { client, close: async () => {} } : null;
 }
-const lease = (found: Client): Lease => ({ client: found, close: () => found.close() });
+/** A connection the page found or opened. #65: while the OP-XY asks to allow this computer, the notice says so, as for
+ * the app's own (otherwise the page would wait on the question with nothing on screen). */
+const lease = (found: Client): Lease => {
+  const stop = found.onAsk(askNotice);
+  return {
+    client: found,
+    close: async () => {
+      stop();
+      await found.close();
+    },
+  };
+};
 
 /** This browser connected to XY Forever before. Chrome keeps that grant, but lists the port only while the OP–XY is
  * there: not in te-boot or file transfer, when the Install page asks. */
@@ -75,7 +86,7 @@ function appDeps(): InstallDeps {
         return RELEASE_FILTERS.some((f) => f.usbVendorId === info.usbVendorId && f.usbProductId === info.usbProductId);
       });
     },
-    handoff: (found, installed, cleaned) => toManage(found.client, installed, cleaned),
+    handoff: (found, installed, firstStart) => toManage(found.client, installed, firstStart),
     onPort: (listener) => nav.serial?.addEventListener?.('connect', listener),
   };
 }
@@ -259,15 +270,18 @@ function InstallView({ flow: f }: { flow: InstallFlow }) {
           </p>
           {v.sendsDirectly ? (
             <p className="text-[13px] text-muted-foreground">
-              Your OP–XY shows “mtp mode active”. The page checks the official OS file and the free storage, copies XY
-              Forever to the top folder and reads it back. Your other files stay.
+              Your OP–XY shows “mtp mode active”. The page keeps the OS in the top folder (another OS than OS 1.2.1
+              becomes previous-os.ldr, and XY Forever keeps it as your default), checks the official OS file and the
+              free storage, copies XY Forever to the top folder and reads it back. Your other files stay.
             </p>
           ) : (
             <p className="text-[13px] text-muted-foreground">
               In File Explorer, open your OP–XY and check that {STOCK_PATH.split('/').join(' › ')} is there, about{' '}
-              {STOCK_KB}; change nothing there. Then drag the downloaded os.ldr to the top folder (not into upgrade),
-              replace the old one, and check that it shows about{' '}
-              {v.release ? Math.ceil(v.release.bytes / 1024).toLocaleString('en-US') : '?'} KB, not 0 KB.{' '}
+              {STOCK_KB}; change nothing there. Running another OS than OS 1.2.1 (Open-XY, for example)? Rename the
+              os.ldr in the top folder to previous-os.ldr first: XY Forever keeps it and starts it by default. Then drag
+              the downloaded os.ldr to the top folder (not into upgrade), replace the old one if there is one, and check
+              that it shows about {v.release ? Math.ceil(v.release.bytes / 1024).toLocaleString('en-US') : '?'} KB, not
+              0 KB.{' '}
               {v.current === 1 && (
                 <button type="button" className="text-primary underline" onClick={f.stockMissing}>
                   The official file is missing or another size
@@ -396,8 +410,11 @@ function InstallView({ flow: f }: { flow: InstallFlow }) {
         </Step>
         <Step n={3} state={stateOf(v, 3)} title="XY Forever sets itself up">
           <p>
-            On your OP–XY, in its menu: it adds OS 1.2.1 to its library, saves it as the base, then asks what power-on
-            does. It stays in its menu, and this page goes on to Manage.
+            On your OP–XY, in its menu: it adds OS 1.2.1 (and the OS it ran before, if any) to its library and saves the
+            base, with nothing to press. It stays in its menu, and this page goes on to Manage.
+          </p>
+          <p data-testid="menu-later">
+            To come back to the XY Forever menu later, switch your OP–XY on while holding <Key>PLAY</Key>.
           </p>
           {v.setup && (
             <>
@@ -407,7 +424,7 @@ function InstallView({ flow: f }: { flow: InstallFlow }) {
                 {...(v.setup.steps > 0 ? { detail: `step ${v.setup.step} of ${v.setup.steps}` } : {})}
               />
               {v.setup.note && (
-                <p data-testid="setup-note" className={v.setup.yourTurn ? 'font-medium' : 'text-muted-foreground'}>
+                <p data-testid="setup-note" className="text-muted-foreground">
                   {v.setup.note}
                 </p>
               )}

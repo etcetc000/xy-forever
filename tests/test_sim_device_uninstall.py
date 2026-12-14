@@ -9,10 +9,9 @@ from unittest.mock import patch
 
 import pytest
 from conftest import verified_build
-from test_sim_adopt import AdoptBase
+from test_sim_adopt import KEPT, OFFICIAL, AdoptBase, seeder
 from test_sim_content_set import ENV, official_env
 from test_sim_mod_job import UNAVAILABLE
-from test_sim_open_xy_cleanup import KEPT, OFFICIAL, SOURCE_BUILT, SOURCE_EXTRAS, STOCK, STOCK_LISTS, seeder
 from test_sim_stock_writer import represented
 from test_xyf_stage2_service import stage2_file
 
@@ -21,6 +20,35 @@ from xy_forever import usb_proto_ids as ids
 
 M1, M4, KNOB1, KNOB2 = 6, 9, 10, 11  # xyf_menu Key: m1, m4, knob 1's and knob 2's push
 UNINSTALL_PAGE = 11  # xyf_menu Screen::uninstall
+# Shaped as OS 1.2.1's catalog: only lists, each `]` on a line of its own, indented with spaces or a tab.
+STOCK = (
+    b'{\n    "filter_types": [\n        {\n            "type": "lp",\n            "id": 9\n        }\n    ],\n'
+    b'\t"fx_types": [\n        {\n            "type": "f1",\n            "id": 1\n        }\n    ],\n'
+    b'\t"lfo_types": [\n\t\t{\n\t\t\t"type": "l1"\n\t\t}\n\t],\n'
+    b'    "seq_types": [\n        {"type": "s1", "id": 5}\n    ],\n'
+    b'\t"engine_types": [\n        {"type": "e1"}\n\t]\n}\n'
+)
+STOCK_LISTS = 'filter_types=1,fx_types=1,lfo_types=1,seq_types=1,engine_types=1'
+# As Open-XY's source build leaves it: two filters on the line of the list's `]`, an effect and a player appended
+# after the last official entry. Its builder never touched filter_types.
+SOURCE_BUILT = (
+    STOCK.replace(
+        b'        }\n    ],\n\t"fx',
+        b'        }\n    , {"type": "trine", "id": 11}, {"type": "septet", "id": 7}],\n\t"fx',
+    )
+    .replace(
+        b'"id": 1\n        }',
+        b'"id": 1\n        },\n        {\n            "type": "kiln",\n            "id": 37\n        }',
+    )
+    .replace(b'"id": 5}', b'"id": 5},\n        {\n            "type": "hocket",\n            "id": 15\n        }')
+)
+SOURCE_EXTRAS = {  # its seven files: an aux preset and its machines' screens
+    'aux_presets/cv/init.json': b'{}',
+    **{
+        'display/%s.svg' % name: b'<svg id="%s"/>' % name.encode()
+        for name in ('hocket', 'kiln', 'm3_main', 'm3_setup', 'morphcapture', 'septet')
+    },
+}
 
 
 @unittest.skipIf(UNAVAILABLE, UNAVAILABLE)
@@ -30,8 +58,7 @@ class DeviceUninstall(AdoptBase):
         official = official_env({**OFFICIAL, 'op1_factory.json': STOCK}, STOCK, STOCK_LISTS)
         self.enterContext(patch.dict(os.environ, {ENV: official}))
         self.start(seed=seeder({}, STOCK))
-        self.wait(lambda: self.lines('setup: asks: '), 'first start')
-        self.press(M4)  # #289: its question answered on the OP-XY
+        self.wait(lambda: self.lines('setup: ended'), 'first start')
         record = self.root / 'xy-forever/onboarding.json'
         self.wait(
             lambda: (
@@ -150,7 +177,8 @@ class DeviceUninstall(AdoptBase):
     def test_failed_checkpoint_stops_before_writing_boot(self):
         (self.root / 'os.ldr').write_bytes(b'installer')
         self.start_job()
-        self.wait(lambda: self.lines('menu: usb line: Restoring root OS file'), 'the private upload')
+        # past the private upload's writes (its own unmount and remount: the line comes before them), then the close
+        self.wait(lambda: self.lines('menu: usb line: Verifying restored OS file'), 'the private upload')
         self.sim.set('fail_unmount', 1)
         self.wait(lambda: self.job()[1]['phase'] == 9, 'failed filesystem close')
         self.assertEqual(self.job()[1]['detail'], 'Storage close failed')

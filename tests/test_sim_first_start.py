@@ -1,0 +1,350 @@
+"""In the simulator: the first start keeps whatever was on the device (#407). Before the install page copies XY Forever
+over the root os.ldr it moves that file to /yaffs2/previous-os.ldr (missing, stock 1.2.1 or an older XY Forever: left
+alone). The first start's setup then adds OS 1.2.1 from upgrade/ (when it is OS 1.2.1) and the previous OS as library
+entry `previous` (its os.ldr moved in, not copied; "Open-XY <version>" when its boot label says so, else "Previous OS"),
+whose content is the content as
+found (kept once: its files stay in content/, and a switch away moves them into the entry), and makes it the default;
+xy-forever/found.json says whether OS 1.2.1's content differs from official. Nothing is removed, no step says "not
+official", and a nearly full device sets up all the same. One test runs the first start on each device state and boots
+every entry (menu.converge mode 2), checking its content byte for byte; another picks OS 1.2.1 on the Firmware page and
+boots it.
+Synthetic images (test_modpatch's stock, test_xyf's assembly) and content. Needs clang++ and the private stock 1.2.1
+images (skipped without them). No device access."""
+
+import hashlib
+import os
+import struct
+import zlib
+
+import pytest
+import test_sim_adopt as A
+from test_modpatch import CATALOG, profile_for, stock
+from test_sim_content_set import open_xy
+from test_sim_mod_job import UNAVAILABLE
+from test_xyf import assemble
+
+from xy_forever import moddev, native_json, sim
+from xy_forever import usb_proto as P
+
+STOCK = 'opxy-121'
+PREVIOUS = 'previous'
+OPEN_XY = {  # Open-XY's files beside the official ones
+    'display/fm2op.svg': b'<svg/>',
+    'presets/fm2op/init.json': b'{}',
+    'aux_presets/cv/one.json': b'{}',
+}
+LONG = 'presets/' + 'l' * 150 + '.json'  # a path no list holds: left where it is, shared by every entry
+DEEP = 'a/b/c/deep.json'  # deeper than an entry's content/ can hold: left where it is too
+# Many files, past the most the previous entry keeps: the rest stay where they are. That bound is 4093 on the device; here
+# XYF_SIM_KEPT_MAX lowers it to KEPT, so MANY files take the same paths as thousands do there, at a tenth of the time.
+MANY, KEPT = 400, 40
+# A nearly full device: ROOM bytes free (the sim's space fault), the setup's own files fit (about 15 KiB here), a copy of
+# BIG, the previous OS's own 1 MiB, does not.
+BIG = {'samples/open-xy/big%d.wav' % i: bytes([i]) * 0x40000 for i in range(4)}
+ROOM = 0x40000
+
+
+def module(text):
+    return text + b'\x11' * (64 - len(text))
+
+
+@pytest.mark.skipif(bool(UNAVAILABLE), reason=UNAVAILABLE or '-')
+class FirstStart(A.AdoptBase):
+    @classmethod
+    def setUpClass(cls):
+        super().setUpClass()
+        cls.image = stock()  # the synthetic OS 1.2.1, in upgrade/ (XYF_SIM_STOCK_OS: the adoption takes it)
+        profile = profile_for(cls.image)
+        cls.images = {
+            'open-xy': assemble(cls.image, profile, module(b'OPEN 0.0.6-1.2.1\0')),
+            'unknown': assemble(cls.image, profile),
+            'xyf': assemble(cls.image, profile, module(b'/yaffs2/xy-forever/firmware/')),
+            '1.2.5': assemble(cls.image, profile, module(b'OP-XY 1.2.5')),
+            'stock': cls.image,
+        }
+
+    def setUp(self):
+        super().setUp()
+        env = {
+            A.ENV: A.official_env(A.OFFICIAL),
+            'XYF_SIM_STOCK_OS': '%s %d' % (hashlib.sha256(self.image).hexdigest(), len(self.image)),
+        }
+        before = {k: os.environ.get(k) for k in env}
+        os.environ.update(env)
+        self.addCleanup(
+            lambda: [os.environ.pop(k) if v is None else os.environ.update({k: v}) for k, v in before.items()]
+        )
+
+    # -- the device ------------------------------------------------------------------------------------
+    def seed(self, previous=None, upgrade='stock', extras=None, catalog=CATALOG, removed=(), links=False, moved=False):
+        """moved: the previous os.ldr where a first start cut after moving it left it (tmp/adopt-previous/)."""
+
+        def seed(root):
+            A.seeder(extras or {}, catalog)(root)
+            for path in removed:
+                (root / 'content' / path).unlink()
+            if links:
+                (root / 'content/display/link.svg').symlink_to('synth.svg')
+            if upgrade != 'stock':
+                target = root / sim.STOCK_UPGRADE
+                if upgrade is None:
+                    target.unlink()
+                else:
+                    target.write_bytes(self.images[upgrade] if upgrade in self.images else upgrade)
+            if previous:
+                path = root / ('xy-forever/tmp/adopt-previous/os.ldr' if moved else 'previous-os.ldr')
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_bytes(self.images[previous])
+                self.previous_file = (self.images[previous], path.stat().st_ino)
+
+        return seed
+
+    def content(self):
+        """/yaffs2/content/'s files and links: {path: bytes, or ('link', target)}."""
+        top, out = self.root / 'content', {}
+        for folder, dirs, files in os.walk(top):
+            for name in files + [d for d in dirs if os.path.islink(os.path.join(folder, d))]:
+                path = os.path.join(folder, name)
+                rel = os.path.relpath(path, top).replace(os.sep, '/')
+                out[rel] = ('link', os.readlink(path)) if os.path.islink(path) else open(path, 'rb').read()
+        return out
+
+    def first_start(self, seed, stops=None, faults=None):
+        """The setup run to its end, or stopped with the line stops: the content as seeded (found)."""
+        found = {}
+
+        def seeded(root):
+            seed(root)
+            found.update(self.content())
+
+        self.start(seed=seeded, faults=faults)
+        if stops:
+            self.wait(lambda: stops in self.lines('menu: save failed: '), stops)
+            return found
+        self.finished()
+        return found
+
+    def boot_once(self, entry, again=True):
+        """menu.converge mode 2 of entry, then both processors in the OS; the content then; the menu again (again)."""
+        code, fields = moddev.converge(self.dev, moddev.ONCE, entry)
+        self.assertEqual(code, 0, fields)
+        self.wait(self.in_os, 'booted ' + entry)
+        content = self.content()
+        if not again:
+            return content
+        ons = self.sim.status()['power_ons']
+        self.sim.control('power play')
+        self.wait(lambda: self.sim.status()['power_ons'] > ons, 'the restart')
+        self.connect()
+        self.sim.settle()
+        return content
+
+    def default(self):
+        """The default the state slots on disk name (the newer valid slot), as A's scan picks it."""
+        best = (-1, None)
+        for name in ('state-a.json', 'state-b.json'):
+            path = self.root / 'xy-forever' / name
+            slot = native_json.parse_state_slot(path.read_bytes()) if path.exists() else None
+            if slot is not None:
+                best = max(best, (slot['seq'], slot.get('default')))
+        return best[1]
+
+    def library(self):
+        folder = self.root / 'xy-forever/firmware'
+        return sorted(p.name for p in folder.iterdir()) if folder.is_dir() else []
+
+    def manifest(self, image, name, version, kind):
+        fields = {'type': 'firmware', 'name': name, 'version': version, 'kind': kind, 'bytes': str(len(image))}
+        fields.update({'crc32': '%08x' % (zlib.crc32(image) & 0xFFFFFFFF), 'sha256': hashlib.sha256(image).hexdigest()})
+        return native_json.package_document({**fields, 'content': 'found'})
+
+    def kept(self, found, bound=4096 - 3):
+        """The files the previous entry keeps: regular files outside dlc/ and user/ that are not official content, at
+        most two folders deep, with a path a list holds; the first ones (bytewise) up to its bound."""
+        paths = sorted(
+            p.encode()
+            for p, data in found.items()
+            if p not in A.OFFICIAL
+            and not isinstance(data, tuple)
+            and p.split('/')[0] not in ('dlc', 'user')
+            and p.count('/') <= 2
+            and len(p) + 8 <= 160
+        )
+        return {p.decode() for p in paths[:bound]}
+
+    # -- the matrix ----------------------------------------------------------------------------------
+    @pytest.mark.gate  # #407's proof: a first start on each device state, every entry booted (a chain of ten)
+    def test_every_device_state_completes_onboarding_with_the_content_kept(self):
+        open_xy_extras = {**OPEN_XY, LONG: b'long', DEEP: b'deep'}
+        many = {'kits/%02d/%04d.json' % (i % 8, i): b'%d' % i for i in range(MANY)}  # 50 a folder, as kits are
+        states = {
+            # name: (seed, previous name or None, OS 1.2.1 entry?, differ, the note)
+            'clean stock; root os.ldr missing': (
+                self.seed(),
+                None,
+                True,
+                False,
+                'OS 1.2.1 is in the library and is the default.',
+            ),
+            'Open-XY': (
+                self.seed('open-xy', extras=open_xy_extras, catalog=open_xy(), links=True),
+                ('Open-XY', '0.0.6', 'open-xy'),
+                True,
+                False,
+                'Open-XY 0.0.6 boots by default. OS 1.2.1 is on Firmware.',
+            ),
+            'stock file changed and deleted; root os.ldr stock': (  # previous-os.ldr: stock 1.2.1, not kept
+                self.seed(
+                    'stock',
+                    extras={'samples/kick/one.wav': A.OFFICIAL['samples/kick/one.wav'] + b'!'},
+                    removed=('display/synth.svg',),
+                ),
+                None,
+                True,
+                True,
+                'OS 1.2.1 is in the library and is the default.',
+            ),
+            'many files, long paths, links; root os.ldr unknown bytes': (
+                self.seed('unknown', extras={**many, LONG: b'long', DEEP: b'deep'}, links=True),
+                ('Previous OS', None, 'custom'),
+                True,
+                False,
+                'Previous OS boots by default. OS 1.2.1 is on Firmware.',
+            ),
+            'cut after moving the previous os.ldr in': (
+                self.seed('open-xy', extras=OPEN_XY, catalog=open_xy(), moved=True),
+                ('Open-XY', '0.0.6', 'open-xy'),
+                True,
+                False,
+                'Open-XY 0.0.6 boots by default. OS 1.2.1 is on Firmware.',
+            ),
+            "nearly full: no room for a copy of the previous OS's files": (
+                self.seed('open-xy', extras={**OPEN_XY, **BIG}, catalog=open_xy()),
+                ('Open-XY', '0.0.6', 'open-xy'),
+                True,
+                False,
+                'Open-XY 0.0.6 boots by default. OS 1.2.1 is on Firmware.',
+            ),
+            'upgrade os.ldr changed': (
+                self.seed('open-xy', upgrade=self.image[:-1] + bytes([self.image[-1] ^ 1]), extras=OPEN_XY),
+                ('Open-XY', '0.0.6', 'open-xy'),
+                False,
+                None,
+                'Open-XY 0.0.6 boots by default. No OS 1.2.1 in upgrade/.',
+            ),
+            'upgrade os.ldr missing': (
+                self.seed('open-xy', upgrade=None, extras=OPEN_XY),
+                ('Open-XY', '0.0.6', 'open-xy'),
+                False,
+                None,
+                'Open-XY 0.0.6 boots by default. No OS 1.2.1 in upgrade/.',
+            ),
+            'official 1.2.5': (
+                self.seed('1.2.5', upgrade='1.2.5', catalog=CATALOG.replace(b'"f1"', b'"f5"')),
+                ('Previous OS', None, 'custom'),
+                False,
+                None,
+                'Previous OS boots by default. No OS 1.2.1 in upgrade/.',
+            ),
+            'no OS at all; root os.ldr an older XY Forever': (
+                self.seed('xyf', upgrade=None),
+                None,
+                False,
+                None,
+                'No OS found: put OS 1.2.1 in upgrade/, then start again.',
+            ),
+        }
+        for name, (seed, previous, stock_entry, differs, note) in states.items():
+            with self.subTest(state=name):
+                if self.sim:
+                    self.tearDown()
+                    self.setUp()
+                bound = KEPT if name.startswith('many') else 4096 - 3
+                full = name.startswith('nearly full')  # room for the setup's own files, not for BIG again
+                os.environ['XYF_SIM_KEPT_MAX'] = str(bound)
+                try:
+                    found = self.first_start(
+                        seed, note if note.startswith('No OS') else None, {'space': ROOM} if full else None
+                    )
+                finally:
+                    del os.environ['XYF_SIM_KEPT_MAX']
+                stopped = note.startswith('No OS')  # nothing to boot: the setup stops there, the menu says why
+                self.assertEqual(self.lines('menu: save failed: '), [note] if stopped else [])
+                self.assertIn(note, self.lines('menu: save failed: ' if stopped else 'menu: line: '))  # its last line
+                log = (self.dir / 'log.txt').read_text(errors='replace').lower()
+                self.assertNotIn('not official', log)
+                self.assertNotIn('not the official', log)
+                want = ([STOCK] if stock_entry else []) + ([PREVIOUS] if previous else [])
+                self.assertEqual(self.library(), want)
+                if want:
+                    self.assertEqual(self.default(), PREVIOUS if previous else STOCK)
+                note_file = self.root / 'xy-forever/found.json'
+                self.assertEqual(
+                    note_file.read_bytes() if note_file.exists() else None,
+                    None if differs is None else sim.found_text(differs),
+                )
+                self.assertEqual(self.content(), found)  # nothing removed, nothing moved
+                kept = self.kept(found, bound) if previous else set()
+                if previous:
+                    image, inode = self.previous_file
+                    self.assertEqual(
+                        (self.root / 'xy-forever/firmware/previous/manifest.json').read_bytes(),
+                        self.manifest(image, *previous),
+                    )
+                    own_image = self.root / 'xy-forever/firmware/previous/os.ldr'
+                    self.assertEqual(own_image.read_bytes(), image)
+                    self.assertEqual(own_image.stat().st_ino, inode)  # moved in, not copied: no second copy
+                    self.assertFalse((self.root / 'previous-os.ldr').exists())
+                    self.assertFalse((self.root / 'xy-forever/tmp/adopt-previous').exists())
+                    self.assertEqual(len(kept) == KEPT, name.startswith('many'))  # the rest: left in content/
+                    own = self.root / 'xy-forever/firmware/previous/content'  # kept once: only the catalog copied
+                    self.assertEqual(sorted(p.name for p in own.rglob('*') if p.is_file()), ['op1_factory.json'])
+                # each entry boots its own content: the previous one as found; OS 1.2.1 without what the previous
+                # entry keeps, its op1_factory.json put back when Open-XY added to it
+                stock_content = {p: d for p, d in found.items() if p not in kept}
+                if stock_content.get('op1_factory.json') == open_xy():
+                    stock_content['op1_factory.json'] = CATALOG
+                expected = {STOCK: stock_content, PREVIOUS: found}
+                for (
+                    entry
+                ) in want:  # OS 1.2.1 first: from the previous entry's content (moved, no room needed), then back
+                    if full and entry == PREVIOUS:
+                        self.sim.set('space', -1)  # its files into the blob store: a copy each, as every switch
+                    self.assertEqual(self.boot_once(entry, entry != want[-1]), expected[entry], entry)
+
+    # -- the menu --------------------------------------------------------------------------------------
+    def key(self, code, presses=(1, 0)):
+        for pressed in presses:
+            self.assertEqual(self.dev.call(P.KEY, struct.pack('<II', code, pressed))[0], 0)
+
+    @pytest.mark.sim
+    def test_os_1_2_1_is_one_pick_away_on_the_firmware_page(self):
+        """Kept: how an owner who had Open-XY goes back to OS 1.2.1, and to Open-XY again."""
+        found = self.first_start(self.seed('open-xy', extras=OPEN_XY, catalog=open_xy()))
+        self.assertEqual(self.default(), PREVIOUS)
+        knob1, knob2, knob1_back, m1, m4 = 10, 11, 56, 6, 9
+        for row_key, entry in ((knob1_back, STOCK), (A.KNOB1_FORWARD, PREVIOUS)):
+            with self.subTest(entry=entry):
+                for _ in range(5):
+                    self.key(knob1_back)  # home: up to its first row, firmware
+                self.key(knob1)  # Firmware opens, the base that boots next selected
+                self.key(row_key)  # the other one
+                self.key(knob2)  # picked: saved as the base
+                self.wait(lambda: 'base=%s\n' % entry in self.config_text(), 'the pick saved')
+                self.sim.settle()  # read back: the next boot changes the base
+                self.key(m1)  # home
+                self.key(m4, (1,))  # converges to it and boots (no release reaches B)
+                self.wait(self.in_os, 'booted ' + entry)
+                content = self.content()
+                want = {**{p: d for p, d in found.items() if p not in OPEN_XY}, 'op1_factory.json': CATALOG}
+                self.assertEqual(content, want if entry == STOCK else found)
+                ons = self.sim.status()['power_ons']
+                self.sim.control('power play')
+                self.wait(lambda: self.sim.status()['power_ons'] > ons, 'the menu again')
+                self.connect()
+                self.sim.settle()
+                self.assertEqual(self.default(), entry)
+
+    def config_text(self):
+        path = self.root / 'xy-forever/config.json'
+        return native_json.config_text(path.read_bytes()).decode() if path.exists() else ''

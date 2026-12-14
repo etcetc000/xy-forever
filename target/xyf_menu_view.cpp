@@ -252,9 +252,8 @@ void draw_settings(uint16_t* fb, const State& s, const ui::Chrome* chrome) {
     f.line = s.settings_note;
     f.labels[0] = "back";
     f.labels[1] = f.labels[2] = "";
-    f.labels[3] = s.setup ? "done" : "";
-    f.lit = s.setup ? 8u : 0u;
-    if (s.setup) f.title = "first start"; // #289's question: Menu at power-on's page
+    f.labels[3] = "";
+    f.lit = 0;
     f.chrome = chrome;
     ui::draw_frame(fb, f);
 }
@@ -362,8 +361,12 @@ void draw_uninstall(uint16_t* fb, const State& s, const ui::Chrome* chrome) {
     ui::draw_frame(fb, f);
     if (s.hold) band(fb, s, "UNINSTALL ", "xy forever", "restores os 1.2.1 and restarts.", 0, 0, "uninstall");
 }
+static bool same_id(const char* a, const char* b) {
+    while (*a && *a == *b) ++a, ++b;
+    return *a == *b;
+}
 void draw_firmware(uint16_t* fb, const State& s, const ui::Chrome* chrome) {
-    static const char* const facts[base_facts] = {"boots next", "version", "status"};
+    static const char* const facts[base_facts] = {"boots next", "version", "status", "content"};
     ui::Cell names[max_bases], values[max_bases];
     char texts[max_bases][40], line[40];
     uint32_t rows[max_bases];
@@ -385,6 +388,10 @@ void draw_firmware(uint16_t* fb, const State& s, const ui::Chrome* chrome) {
                                            "-") :
                          i == 0 ? (boots ? "yes" : "no") :
                          i == 1 ? (b.version[0] ? b.version : "-") :
+                         i == 3 ? (same_id(b.id, "previous") ? "as found" : // #407: what the first start found
+                                       !same_id(b.id, "opxy-121") || s.differ > 1 ? "-" :
+                                   s.differ                                       ? "differs from official" :
+                                                                                    "official") :
                          ready  ? "ready" :
                                   "can't boot";
         values[i].flags = own ? (i == 2 && !ready ? ui::cell_accent : 0u) : here || boots ? 0u : ui::cell_dim;

@@ -63,11 +63,6 @@ void dispatch(uint32_t key, uint32_t pressed) {
                          sim_app.settings_note ? sim_app.settings_note : "");
             return;
         }
-        if (action == xyf::menu::Action::setup_done) { // as key_ui (#289)
-            usb_service::setup_answer();
-            xyf_sim::log("settings: setup answered");
-            return;
-        }
 #endif
 #endif
         if (boots) { // as key_ui: the inputs set, then converge
@@ -90,6 +85,11 @@ void dispatch(uint32_t key, uint32_t pressed) {
 #if defined(XYF_SETTING_OPTIONS)
         if (action == xyf::menu::Action::undo_change) { // as key_ui (#293: a row that can't be undone here)
             undo_change();
+            return;
+        }
+        if (action == xyf::menu::Action::pick_base) { // as key_ui (#407: the Firmware page's knob 2)
+            xy_forever::mods_io::base_pick(sim_app.entry);
+            xyf_sim::log("menu: base picked: %s", sim_app.catalog->items[sim_app.entry].id);
             return;
         }
 #endif

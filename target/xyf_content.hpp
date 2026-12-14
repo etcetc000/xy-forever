@@ -18,9 +18,13 @@
 // A's engine never renames onto an existing file, so the record is replaced in steps: record -> .old,
 // .part -> record, .old removed. Only a .old (a cut between) reads as switching, never as official.
 namespace xyf { namespace content {
-// Completed Open-XY cleanup, including a clean scan: {"files":<removed>,"catalog":<put back>} (schema xy-forever.cleanup).
-static const char cleanup_note[] = "/yaffs2/xy-forever/cleanup.json";
-static const char cleanup_schema[] = "xy-forever.cleanup";
+// #407: what the first start found: {"differs":true|false}, whether OS 1.2.1's content as found differs from official
+// (a file changed or missing: its list is not the official one; schema xy-forever.found).
+static const char found_note[] = "/yaffs2/xy-forever/found.json";
+// #407: the previous OS's entry. Its own files stay only in content/ (the first start copies none of them); a switch
+// away moves each into firmware/previous/content/ first (xyf_content_job.hpp st_keep).
+static const char previous_entry[] = "previous";
+static const char found_schema[] = "xy-forever.found";
 static const char record_path[] = "/yaffs2/xy-forever/content-state.json";
 static const char record_old[] = "/yaffs2/xy-forever/content-state.json.old"; // the record while it is replaced
 static const char head_text[] = "{\"schema\":\"xy-forever.content-state\",\"schema_version\":1,\"state\":\"";
@@ -99,7 +103,7 @@ static inline bool same(const char* a, const char* b) {
     while (*a && *a == *b) ++a, ++b;
     return *a == *b;
 }
-// THE rule (xyf_library content_installed): an assembled mod set's content is installed when the state is
+// THE rule (xyf_library content_installed): an assembled mod set's (or an entry's own, #407) content is installed when the state is
 // installed for it; every other entry runs on the official content. Switching: nothing is installed.
 static inline bool matches(const State& s, const char* id, bool mod_set) {
     if (s.kind == switching) return false;

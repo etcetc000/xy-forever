@@ -60,10 +60,18 @@ TEST_CASE("menu state machine") {
                        uint32_t(menu::key_plus), uint32_t(menu::key_track1), uint32_t(menu::key_track1 + 1),
                        uint32_t(menu::key_track1 + 2), uint32_t(menu::key_knob1 + 1), uint32_t(menu::key_knob1 + 3)})
         REQUIRE(press(s, k) == Action::none);
+    s.firmware = &cat.items[2]; // the base that boots next (the caller's)
     REQUIRE((turn(s, 2, 1) == Action::none && turn(s, 1, -1) == Action::none && s.main_selected == 0));
+    // #407: knob 2 turned on the firmware row steps through the bases that can boot, clamped (the caller saves the
+    // pick, as the Firmware page's knob 2): back from OS 1.2.1 past the one without an image, then forward again.
+    REQUIRE((turn(s, 2, -1) == Action::pick_base && s.entry == 0));
+    s.firmware = &cat.items[0];
+    REQUIRE((turn(s, 2, -1) == Action::none && turn(s, 2, 1) == Action::pick_base && s.entry == 2));
+    s.firmware = &cat.items[2];
     uint32_t rows[menu::main_items];
     REQUIRE(menu::home_rows(s, rows) == 4); // no changes: no Changes row
     REQUIRE((turn(s, 1, 1) == Action::redraw && s.main_selected == menu::item_content));
+    REQUIRE((turn(s, 2, -1) == Action::none && turn(s, 2, 1) == Action::none)); // knob 2: the firmware row's only
     REQUIRE((turn(s, 1, 1) == Action::redraw && s.main_selected == menu::item_mods));
     REQUIRE((turn(s, 1, 1) == Action::redraw && s.main_selected == menu::item_settings)); // past changes
     REQUIRE((turn(s, 1, 1) == Action::none && s.main_selected == menu::item_settings));
@@ -188,15 +196,6 @@ TEST_CASE("menu state machine") {
     REQUIRE((press(s, menu::key_knob1 + 1) == Action::redraw && s.screen == Screen::setting)); // knob 2: in
     REQUIRE((press(s, menu::key_track1) == Action::redraw && s.screen == Screen::settings));
     REQUIRE((press(s, menu::key_track1) == Action::redraw && s.screen == Screen::main));
-    // #289: the first start's question: Menu at power-on's page; m4 answers, back home.
-    menu::open_setup(s);
-    REQUIRE((s.screen == Screen::setting && s.setup && menu::settings_row(s) == settings::row_power_on));
-    REQUIRE((turn(s, 1, 1) == Action::set_setting && s.entry == settings::row_power_on));
-    REQUIRE((press(s, m4) == Action::setup_done && s.screen == Screen::main && !s.setup));
-    menu::open_setup(s);
-    REQUIRE((press(s, menu::key_track1) == Action::redraw && s.screen == Screen::settings && !s.setup));
-    REQUIRE(press(s, m4) == Action::none);
-    press(s, menu::key_track1);
     // No usable firmware and nothing built in: home is firmware ("none") and settings; m4 says why it cannot boot.
     cat.items[0].flags = cat.items[2].flags = 0;
     start_on(s, &cat, false);
@@ -413,7 +412,7 @@ TEST_CASE("Firmware (#187): the bases, running and boots next; a base's own page
     cat.items[0].flags = 1;
     strcpy(cat.items[1].id, "mods-a"); // a build slot: not a base
     cat.items[1].kind = store::kind_open_xy;
-    cat.items[1].flags = 1;
+    cat.items[1].flags = 1 | catalog::flag_mod_set;
     strcpy(cat.items[2].id, "opxy-125");
     strcpy(cat.items[2].name, "OP-XY");
     cat.items[2].kind = store::kind_official;
@@ -427,16 +426,19 @@ TEST_CASE("Firmware (#187): the bases, running and boots next; a base's own page
     s.firmware = &cat.items[2];
     s.running = &cat.items[0];
     REQUIRE((press(s, menu::key_knob1) == Action::redraw && s.screen == Screen::firmware && s.base_selected == 1));
-    // Knob 1 turns it (clamped); picking (knob 2), -, +, PLAY, STOP and m2-m4 do nothing yet (#188).
-    for (uint32_t k :
-         {uint32_t(menu::key_minus), uint32_t(menu::key_plus), uint32_t(menu::key_play), uint32_t(menu::key_stop),
-          menu::key_knob1 + 1u, menu::key_track1 + 1u, menu::key_track1 + 2u, m4})
+    // #407: knob 2 (push or turn) picks the selected base (the caller saves it: it boots next); knob 1 turns the list
+    // (clamped); -, +, PLAY, STOP and m2-m4 do nothing.
+    REQUIRE((press(s, menu::key_knob1 + 1u) == Action::pick_base && s.entry == 2 && s.screen == Screen::firmware));
+    s.entry = 0;
+    REQUIRE((turn(s, 2, -1) == Action::pick_base && s.entry == 2));
+    for (uint32_t k : {uint32_t(menu::key_minus), uint32_t(menu::key_plus), uint32_t(menu::key_play),
+                       uint32_t(menu::key_stop), menu::key_track1 + 1u, menu::key_track1 + 2u, m4})
         REQUIRE((press(s, k) == Action::none && s.screen == Screen::firmware && !s.hold));
-    REQUIRE((turn(s, 2, -1) == Action::none && turn(s, 1, 1) == Action::none));
+    REQUIRE(turn(s, 1, 1) == Action::none);
     REQUIRE((turn(s, 1, -1) == Action::redraw && s.base_selected == 0));
-    // Its push: the base's page (boots next, version, status), knob 1 through them; m1 back, then home.
+    // Its push: the base's page (boots next, version, status, content), knob 1 through them; m1 back, then home.
     REQUIRE((press(s, menu::key_knob1) == Action::redraw && s.screen == Screen::base && s.base_fact == 0));
-    REQUIRE((turn(s, 1, 2) == Action::redraw && s.base_fact == menu::base_facts - 1 && turn(s, 1, 1) == Action::none));
+    REQUIRE((turn(s, 1, 3) == Action::redraw && s.base_fact == menu::base_facts - 1 && turn(s, 1, 1) == Action::none));
     REQUIRE(press(s, menu::key_knob1) == Action::none);
     menu::rescan(s, &cat); // a rescan keeps the page
     REQUIRE((s.screen == Screen::base && s.base_selected == 0 && s.base_fact == menu::base_facts - 1));
