@@ -13,6 +13,7 @@ import os
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 import pytest
 from test_modpatch import profile_for, stock
@@ -22,7 +23,7 @@ from test_sim_content_switch import Switch, content
 from test_sim_mod_job import LIB, UNAVAILABLE
 from test_xyf import assemble
 
-from xy_forever import dev_entry, dev_persist, native_json, package_store, sim
+from xy_forever import dev_entry, dev_persist, moddev, native_json, package_store, sim
 from xy_forever import xyf_host as host
 
 BUILD = {'op1_factory.json': b'{"catalog": "with mine"}\n', 'display/mine.svg': b'<svg id="mine"/>'}
@@ -80,6 +81,23 @@ class DevEntry(Switch, unittest.TestCase):
         self.assertEqual(self.dev.hello()[0], 0)
         self.sim.settle()
 
+    def journal_defaults(self):
+        """([(menu.converge mode, its content journal's "default")] of each save (mode 3) or boot once (mode 2) from
+        now on, the journal read as the content switch that request started writes it (#438); the patch, to stop)."""
+        seen, converge, journal = [], moddev.converge, self.root / 'xy-forever/job.json'
+
+        def spy(dev, mode, *args, **kwargs):
+            answer = converge(dev, mode, *args, **kwargs)
+            if mode in (dev_persist.SAVE, moddev.ONCE) and answer[0] == 0:
+                data = self.sim.until(lambda: journal.exists() and journal.read_bytes(), 'the content journal')
+                seen.append((mode, native_json.parse(data, native_json.JOB_SCHEMA)['default']))
+            return answer
+
+        patch = mock.patch.object(moddev, 'converge', spy)
+        patch.start()
+        self.addCleanup(patch.stop)
+        return seen, patch
+
     def wait_os(self, previous=-1):
         def running():
             status = self.sim.status()
@@ -92,7 +110,9 @@ class DevEntry(Switch, unittest.TestCase):
     def test_persist_then_trial_then_plain_start_and_rollback(self):
         saved = dev_persist.BUILDS[0]
         lines = []
+        journals, spying = self.journal_defaults()
         self.assertEqual(dev_persist.run(self.dev, self.image, BUILD, dev_entry.OPEN_XY, lines.append), 0, lines)
+        self.assertEqual(journals, [(dev_persist.SAVE, True)])  # #438: a save's content journal sets the default
         self.wait_os()
         self.assertIn('"entry":"%s"' % saved, self.record())
         self.assertEqual(content(self.root)[0], {**self.official[0], **BUILD})
@@ -110,6 +130,8 @@ class DevEntry(Switch, unittest.TestCase):
         self.menu_again()
         self.assertEqual(self.default(), saved)
         self.assertEqual(self.xyf_dev(dev_entry.entry_files(self.stock, {}))[0], 0)
+        self.assertEqual(journals[1:], [(moddev.ONCE, False)])  # a trial's (a boot once) never does
+        spying.stop()
         self.wait_os()
         self.assertEqual(content(self.root), self.official)
         cold_start()
