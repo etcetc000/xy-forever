@@ -6,6 +6,7 @@
 #include <string>
 #include <vector>
 #include <nanobind/nanobind.h>
+#include <nanobind/stl/vector.h>
 #include "hosttest/bind/glue.hpp"
 #include "target/crash_screen.hpp"
 #include "target/ui_gfx.hpp"
@@ -14,6 +15,7 @@
 #include "target/ui_screens.hpp"
 #include "target/xyf_menu_view.hpp"
 #include "target/xyf_mods_view.hpp"
+#include "target/xyf_step_times.hpp"
 #include "target/xyf_saver.hpp"
 #include "target/xyf_settings.hpp"
 
@@ -79,6 +81,16 @@ void bind_screens(nb::module_ m) {
         gfx::logo(f, x, y, gfx::accent, gfx::white);
     });
     m.def("ui_framebuffer_halfwords", [] { return unsigned(gfx::framebuffer_halfwords); });
+    m.def("ui_plain", [](CStr s) { // #418: a line as the screen shows it
+        char out[128];
+        return nb::bytes(ui::plain(out, sizeof(out), s));
+    });
+    // #418: the texts the frame cut to fit since the last call (the previews' fit check)
+    m.def("ui_cuts", [] {
+        const unsigned n = ui::font::cuts;
+        ui::font::cuts = 0;
+        return n;
+    });
     m.def("ui_render_menu", [](nb::handle fb, unsigned selected, CStr status) {
         ui::Menu menu = {{"Continue: OP-XY 1.2.1", "Boot without mods", "Mods", "Settings"},
                          4,
@@ -113,9 +125,8 @@ void bind_screens(nb::module_ m) {
     m.def("ui_render_starting",
           [](nb::handle fb, CStr what, CStr why) { ui::draw_starting(Frame(fb), what, why.p && *why.p ? why.p : 0); });
     m.def("ui_render_ask", [](nb::handle fb) {
-        ui::draw_ask(Frame(fb), "ALLOW THIS COMPUTER?",
-                     "it can then control your op-xy until you unplug it or restart.",
-                     "settings > usb > ask before control turns this question off.", "don't allow", "allow");
+        namespace st = xyf::settings;
+        ui::draw_ask(Frame(fb), st::ask_title, st::ask_line, "", st::ask_no, st::ask_yes);
     });
     m.def("ui_render_lines", [](nb::handle fb, CStr title, CStr a, CStr b, CStr c, CStr foot) {
         const char* const lines[3] = {a, b, c};
@@ -232,6 +243,7 @@ void bind_flow(nb::module_ m) {
                               unsigned(flow_state.entry), unsigned(flow_state.setting_pick));
     });
     m.def("flow_storage", [](unsigned view) { flow_state.storage = view; });      // 193: xyf::menu::StorageView
+    m.def("flow_wait_phase", [](unsigned phase) { flow_state.wait_phase = phase; }); // #418: the wait's blink
     m.def("flow_draw", [](nb::handle fb, CStr status) { menu::draw(Frame(fb), flow_state, status, &bridge_chrome); });
     // the saved configuration as xyf_mods_io::menu_state sets it (#197: pending, the first row's note).
     m.def("flow_config", [](CStr label, unsigned pending, CStr note) {
@@ -442,14 +454,70 @@ void bind_mods(nb::module_ m) {
         run.steps = run.plan_steps = steps;
         run.job_done = done;
         run.job_total = total;
+        run.counted = 1; // #418: every plan step counts
     });
-    // #418: the uninstall's progress screen (key_ui draw_uninstall): its step of 5, part of parts, bytes, t ms in
-    m.def("mods_uninstall",
-          [](CStr line, unsigned step, unsigned part, unsigned parts, unsigned done, unsigned total, unsigned t) {
-              progress_shown = true;
-              mods::uninstall_progress(run, kept(progress_title, line), step, 5, part, parts, done, total, t, t);
-              return unsigned(run.bar);
-          });
+    // #418: the plan's steps by expected time (xyf_mods_save plan_step): before this one, this one's, the plan's
+    m.def("mods_plan_weights", [](unsigned before, unsigned weight, unsigned total) {
+        run.plan_before = before;
+        run.plan_weight = weight;
+        run.plan_total = total;
+    });
+    m.def("step_import_ms", [](unsigned bytes) { return unsigned(xyf::step_times::import_time(bytes)); });
+    // a plan's pack steps' times as the plan has them (xyf_mods_save: pack_step_time): (work, tfw, bytes, files) each,
+    // work 0 import, 1 delete, 2 freeing space, 3 on/off
+    m.def("pack_steps_ms", [](const std::vector<std::vector<unsigned>>& steps) {
+        namespace st = xyf::step_times;
+        std::vector<unsigned> out;
+        uint32_t freed = 0;
+        for (const auto& s : steps) {
+            const auto w = st::Work(s[0]);
+            if (w == st::w_delete && !s[1]) freed += s[3];
+            out.push_back(st::pack_step_time(w, s[1] != 0, s[2], s[3], freed));
+        }
+        return out;
+    });
+    m.def("step_ms", [](CStr name) { // the table's other steps (xyf_step_times.hpp)
+        namespace st = xyf::step_times;
+        const std::string n(name);
+        return unsigned(n == "content" ? st::content_ms :
+                        n == "record"  ? st::record_ms :
+                        n == "build"   ? st::build_ms :
+                                         0u);
+    });
+    // the first start's step i of 5 by its expected time (xyf_mods_save setup_step)
+    m.def("mods_setup_weights", [](unsigned i) {
+        namespace st = xyf::step_times;
+        run.plan_before = st::before(st::setup_ms, i - 1, 5);
+        run.plan_weight = st::setup_ms[i - 1];
+        run.plan_total = st::before(st::setup_ms, 5, 5);
+    });
+    // #418: a plan's step now of steps (xyf_mods_save plan_step, setup_step: the sequence's own steps, not a pack's), and
+    // the running job's done of total (mb: bytes, as an adoption's; phase: its pass)
+    m.def("mods_plan", [](unsigned now, unsigned steps) {
+        run.plan_now = now;
+        run.plan_steps = steps;
+    });
+    m.def("mods_count", [](unsigned done, unsigned total, unsigned mb, unsigned phase) {
+        run.job_done = done;
+        run.job_total = total;
+        run.mb = mb;
+        run.job_phase = phase;
+    });
+    m.def("mods_passes", [](unsigned passes) { run.passes = passes; });
+    m.def("mods_counted", [](unsigned counted) { run.counted = counted; }); // #418: 0 a moment between counts
+    m.def("mods_plan_bar", [] { return unsigned(mods::plan_bar(run)); });
+    m.def("mods_count_text", [] {
+        char out[32];
+        return nb::bytes(mods::count_text(run, out, sizeof(out)));
+    });
+    // #418: the uninstall's progress screen (key_ui draw_uninstall): its step of 5, part of parts, its count done of
+    // total in unit (2 bytes, 1 files, 0 none), the frame's ms
+    m.def("mods_uninstall", [](CStr line, unsigned step, unsigned part, unsigned parts, unsigned done, unsigned total,
+                               unsigned unit, unsigned ms) {
+        progress_shown = true;
+        mods::uninstall_progress(run, kept(progress_title, line), step, 5, part, parts, done, total, unit, ms);
+        return unsigned(run.bar);
+    });
     m.def("mods_refusal", [] { return text_or_empty(mods::build_refusal(page)); });
     m.def("mods_save_refusal", [] { return text_or_empty(mods::save_refusal(page)); });
     m.def("mods_changed", [] { return unsigned(mods::changed(page)); });
@@ -473,6 +541,7 @@ void bind_mods(nb::module_ m) {
             run.job_done = done;
             run.job_total = total;
             run.job_commit = 0;
+            run.counted = 1; // #418: installing content its files, saving its record
         }
     });
     // #183: the base's content read before a build (xyf_mods_save.ipp reading_screen)

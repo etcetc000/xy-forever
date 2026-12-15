@@ -11,6 +11,11 @@ bool page_claim() {
     stop_idle_gc();
     return page_busy();
 }
+bool page_finishing() {
+    const bool other = boot_probe_active() || rehearsal_active() || recovery_pending || pack_import_active ||
+                       package_active || reporting || pack_holding || (false XYF_OR_MTP_BUSY);
+    return page_busy() && !other && (job_state != job_busy || job_kind == 2);
+}
 void* mods_metadata_work() {
     stop_idle_gc(); // its scratch is the collector's index
     return reinterpret_cast<void*>(job_work_end - mods_metadata_bytes);
@@ -144,7 +149,7 @@ uint32_t content_set_check(const char* id, const char*& why) {
     if (code != P::s_ok) return code;
     bool found = false;
     if (!official_121(id, found)) {
-        why = "The base is not OS 1.2.1, and has no content set.";
+        why = "The base is not OP-XY 1.2.1, and has no content set.";
         return found ? P::s_refused : P::s_not_found;
     }
     char path[file_engine::max_path];
@@ -205,14 +210,63 @@ uint32_t pack_scan_now(xyf::packs::Actual& a) {
     return code;
 }
 uint32_t pack_job_start(uint32_t op, const xyf::packs::Pack& p, uint32_t link) { return ::pack_job_start(op, p, link); }
+#if defined(XYF_CONTENT_SWITCH)
+bool inbox_name(const char* tfw, char* out, U32 room); // usb_service_pack_list.ipp
+#endif
+uint32_t pack_bytes(const xyf::packs::Pack& p) {
+    char path[file_engine::max_path];
+    uint8_t record[file_client::record_bytes];
+    if (p.kind != xyf::packs::k_archive || !join(path, inbox_packs, "/", p.id)) return 0;
+    if (file_client::mount_ready(mounted) != P::s_ok) return 0; // (stat is a raw request)
+    const file_client::Reply st = file_client::stat(path, record);
+    return st.outcome || st.value ? 0u : P::get32(record + 0x1c);
+}
+uint32_t pack_files(const xyf::packs::Pack& p) {
+    char source[xyf::packs::name_bytes];
+    uint8_t runs = 0;
+    U32 files = 0;
+    if (p.kind != xyf::packs::k_retained && p.kind != xyf::packs::k_enabled) return 0;
+    if (file_client::mount_ready(mounted) != P::s_ok) return 0;
+    return pack_record_read(p.id, source, runs, 0, &files) ? files : 0u;
+}
+bool pack_title(const xyf::packs::Pack& p, char* out, uint32_t room) {
+    namespace xpk = xyf::packs;
+    out[0] = 0;
+    if (p.kind == xpk::k_archive) {
+#if defined(XYF_CONTENT_SWITCH)
+        return inbox_name(p.id, out, room);
+#else
+        return false;
+#endif
+    }
+    if (p.kind != xpk::k_retained && p.kind != xpk::k_enabled) return false;
+    char path[file_engine::max_path], json[512];
+    uint32_t got = 0;
+    return join(path, p.kind == xpk::k_retained ? kept_packs : live_packs, "/", p.id) &&
+           join(path, path, "/", "manifest.json") &&
+           file_client::read_file(path, 0, false, reinterpret_cast<uint8_t*>(json), sizeof(json), got, mounted) ==
+               P::s_ok &&
+           xpk::manifest_text(json, got, "name", out, room) && out[0];
+}
 void pack_job_view(PackJobView& v) {
     const PackJob& j = pack_job;
     v.state = j.stage == pj_idle ? 0u : j.stage == pj_ended ? 2u : 1u;
     v.id = j.id;
     v.error = j.error;
     v.status = j.code;
-    v.done = j.stage == pj_import ? pack_import_count() : 0u; // #413
-    v.total = j.stage == pj_import ? pack_import_total : 0u;
+    // #413: an import's files (then, linked and its .tfw removed, all of them); #418: a pack turned on or off its files
+    // (one rename), a deleted one's as removed, a .tfw deleted one file, freeing space the blobs found and removed
+    if (j.op == xyf::packs::op_import) {
+        v.total = pack_import_total;
+        v.done = j.stage == pj_import ? pack_import_count() : v.total;
+    } else if (j.op == xyf::packs::op_collect) {
+        const xyf::blob::Collect& g = slot().garbage;
+        v.done = g.removed;
+        v.total = j.stage == pj_collect && g.stage == 8 ? g.removed - g.cursor + g.found : g.removed;
+    } else {
+        v.total = j.files;
+        v.done = j.stage == pj_ended ? j.files : j.removed < j.files ? j.removed : j.files;
+    }
     v.members = j.op == xyf::packs::op_import ? pack_import_members : 0u;
     v.folder = j.folder;
 }
@@ -250,7 +304,7 @@ const char* content_line(uint32_t& kind) {
     if (recovery_offer && offer_shown != recovery_offer && !job_running() && !closing) {
         const char* message = recovery_offer == 3 ? "Content journal: newer version; kept unchanged." :
                               recovery_offer == 2 ? "Content journal invalid; kept unchanged." :
-                                                    "Source missing. m4 undoes: ";
+                                                    "Source missing: m4 undoes ";
         content_text(c, message, recovery_offer == 1 ? recovery_record.previous : "");
         offer_shown = recovery_offer;
         return c.line;

@@ -63,6 +63,29 @@ class UiFlowTest(unittest.TestCase):
         self.assertGreaterEqual(dp.accent_pixels(rows, dp.HOME_BAND), before + dp.MARK_PIXELS)
         self.assertTrue(dp.row_selected(rows, 0))
 
+    def test_a_storage_wait_blinks_one_dot(self):
+        """#418: while storage starts, is checked or repaired, home shows one dot left of the header's text, orange and
+        dim orange in turn (key_ui's wait phase, about every 0.5 s): the only pixels that change. No bar, no count."""
+        lib = self.lib
+        lib.flow_start(1)
+        lib.flow_home(b'OP-XY 1.2.1', 0, 0, 0)
+        try:
+            for view in (3, 4, 5):  # starting, checking, repairing
+                lib.flow_storage(view)
+                shots = []
+                for phase in (0, 1):
+                    lib.flow_wait_phase(phase)
+                    lib.flow_draw(self.fb, b'')
+                    shots.append(list(self.fb))
+                changed = [i for i, (a, b) in enumerate(zip(*shots)) if a != b]
+                self.assertEqual(len(changed), 32, view)  # the dot: 6 x 6 less its 4 corners
+                self.assertEqual({shots[0][i] for i in changed}, {0xFCC3}, view)  # tone::accent
+                cols = {P.WIDTH - 1 - i // P.STRIDE for i in changed}
+                self.assertGreater(min(cols), 300, view)  # top right, beside the header's text
+        finally:
+            lib.flow_storage(1)
+            lib.flow_wait_phase(0)
+
     def test_every_screen_draws_and_actions_flow(self):
         self.lib.flow_start(1)
         self.drawn()
@@ -292,12 +315,12 @@ class UiFlowTest(unittest.TestCase):
         """#417: as the uninstall's own check found it (a damaged OS 1.2.1 entry: the previous one); before it ends,
         OS 1.2.1 when the library has it, else the previous entry by name."""
         self.lib.flow_start(1)
-        self.assertEqual(self.lib.flow_uninstall_restores(1, 0), b'os 1.2.1')
+        self.assertEqual(self.lib.flow_uninstall_restores(1, 0), b'OP-XY 1.2.1')
         self.assertEqual(self.lib.flow_uninstall_restores(0, 0), b'Open-XY 0.0.8')
         self.assertEqual(self.lib.flow_uninstall_restores(1, 1), b'...')
-        self.assertEqual(self.lib.flow_uninstall_restores(1, 3), b'previous os')
-        self.assertEqual(self.lib.flow_uninstall_restores(0, 2), b'os 1.2.1')
-        self.assertEqual(self.lib.flow_uninstall_restores(1, 4), b'no os found')
+        self.assertEqual(self.lib.flow_uninstall_restores(1, 3), b'previous OS')
+        self.assertEqual(self.lib.flow_uninstall_restores(0, 2), b'OP-XY 1.2.1')
+        self.assertEqual(self.lib.flow_uninstall_restores(1, 4), b'no OS found')
         self.assertEqual(self.lib.flow_uninstall_restores(1, 5), b'official firmware')
 
     def test_firmware_and_changes_pages(self):

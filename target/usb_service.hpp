@@ -318,6 +318,10 @@ uint32_t page_serving();
 volatile uint32_t& page_mount();
 bool page_busy();
 bool page_claim();
+// #418: page_busy only for work that ends by itself, which a boot can wait for: a record write (the config job: a
+// setting or a pack saved at its quiet moment) or a write window closing. A build, a content switch, an adoption, an
+// import, a host's transfer: not.
+bool page_finishing();
 // One turn of scratch for the Mods metadata reader, after page_busy() clears.
 void* mods_metadata_work();
 static const uint32_t mods_metadata_bytes = 0x10000u;
@@ -428,6 +432,13 @@ struct PackJobView {
     uint32_t state, id, error, status, done, total, members; // members: an import's, extracted this run
     const char* folder;
 };
+// #418: pack p's name as the Content page shows it into out (room bytes): an imported pack's manifest name, a .tfw's
+// from its kept peek (inbox-packs.json). False: not known (out "").
+bool pack_title(const xyf::packs::Pack& p, char* out, uint32_t room);
+// #418: a .tfw pack's size in bytes (its import's expected time), 0 when not known (or not a .tfw).
+uint32_t pack_bytes(const xyf::packs::Pack& p);
+// #418: an imported pack's files (its record's "files": deleting it or turning it on or off), 0 when not known.
+uint32_t pack_files(const xyf::packs::Pack& p);
 uint32_t pack_scan(xyf::packs::Actual& a);
 uint32_t pack_scan_now(xyf::packs::Actual& a);
 uint32_t pack_job_start(uint32_t op, const xyf::packs::Pack& p, uint32_t link);
@@ -480,10 +491,11 @@ bool uninstall_key(uint32_t key, bool pressed);
 const char* uninstall_message();
 // #418: the uninstall's progress screen while it runs (its end: uninstall_message alone): its step of uninstall_steps
 // (checking the official OS, restoring official content, restoring the root OS file, writing the boot partition,
-// removing XY Forever's files; 0: none runs), the step's part (part of parts done before the current one) and the
-// bytes of the OS file the part reads or writes (done of total; total 0: none, the screen moves by time).
+// removing XY Forever's files; 0: none runs), the step's part (part of parts done before the current one) and its
+// count, done of total (0: not known yet) in unit: 2 bytes (the OS file the part reads or writes, the content checked),
+// 1 files (the content restored, XY Forever's files removed), 0 none (a moment between: the bar holds).
 static const uint32_t uninstall_steps = 5;
-uint32_t uninstall_progress(uint32_t& part, uint32_t& parts, uint32_t& done, uint32_t& total);
+uint32_t uninstall_progress(uint32_t& part, uint32_t& parts, uint32_t& done, uint32_t& total, uint32_t& unit);
 bool settings_view(xyf::menu::State& state, const char*& line);
 // #289: the setup ended (xyf_mods_io setup_ended): its record "done" (setup_store) once no job runs. Until then the menu
 // opens at every start and the setup runs again. #407: no question: power-on stays as settings.json says (absent:

@@ -1,6 +1,7 @@
 #include "xyf_mods_io.hpp"
 #if defined(__bfin__) && defined(XYF_MODS_PAGE)
 #include "xyf_clock.hpp"
+#include "xyf_step_times.hpp" // #418: the steps' expected times
 #include "xyf_boot.hpp"
 #include "xyf_store.hpp"
 #include "file_client.hpp"
@@ -211,7 +212,7 @@ void finish(const char* error) {              // the list is final
         m::say(the_page, m::line_info,
                io.newer ? "Some packages need a newer XY Forever." : "Some packages have invalid manifest.json.");
     else if (const char* once = booted_once())
-        m::say(the_page, m::line_info, "Booted once: ", once, ". The next start returns to the saved mods.");
+        m::say(the_page, m::line_info, "Booted once: ", once, "; the next start returns to the saved mods.");
     else the_page.line = m::line_none;
     io.dirty = 1;
 }
@@ -594,11 +595,12 @@ void converge_begin(uint32_t why) { // never the page: the list, its toggles and
     r.cancel = 0;
     r.reading = r.mb = r.fixed = 0;
     r.step_now = r.steps = r.counted = r.plan_now = r.plan_steps = 0;
+    r.plan_before = r.plan_weight = r.plan_total = 0;
     r.title = why == why_safe     ? "Booting without mods" :
               why == why_restore  ? "Restoring Open-XY" :
               why == why_power_on ? "Checking the saved setup" :
               why == why_adopt    ? "First start" :
-              why == why_tidy     ? "Checking OS 1.2.1 content" :
+              why == why_tidy     ? "Checking OP-XY 1.2.1 content" :
               why == why_once     ? "Booting once" :
               why == why_resume   ? "Finishing stopped changes" :
                                     "Applying changes";
@@ -657,8 +659,8 @@ uint32_t converge_state() {
 const char* converge_reason(bool* passes) { // at sv_boot only why_adopt's line (converge_note): what it did
     if (passes) *passes = sv.stage == sv_boot; // a note (a failure stays), but "No OS found" asks for one
     if (sv.stage != sv_boot) return sv.reason;
-    if (sv.stay) return "Stopped after the last step: the changes are applied."; // #291
-    if (sv.why == why_resume) return "The stopped changes are applied.";
+    if (sv.stay) return "Stopped after the changes."; // #291
+    if (sv.why == why_resume) return "Stopped changes applied.";
     if (sv.why == why_adopt) { // #407: what boots now, and where OS 1.2.1 is
         const xyf::catalog::Catalog* c = xyf_boot::catalog();
         const uint32_t p = index_of(previous_id), s = index_of(adopt_id);
@@ -666,19 +668,19 @@ const char* converge_reason(bool* passes) { // at sv_boot only why_adopt's line 
         if (p != ~0u) {
             xg::put(o, c->items[p].name);
             if (c->items[p].version[0]) xg::put(o, " "), xg::put(o, c->items[p].version);
-            xg::put(o, " boots by default.");
-            xg::put(o, s != ~0u ? " OS 1.2.1 is on Firmware." : " No OS 1.2.1 in upgrade/.");
-        } else if (s != ~0u) xg::put(o, "OS 1.2.1 is in the library and is the default.");
+            xg::put(o, " boots by default; ");
+            xg::put(o, s != ~0u ? "OP-XY 1.2.1 is on Firmware." : "no OP-XY 1.2.1 in upgrade/.");
+        } else if (s != ~0u) xg::put(o, "OP-XY 1.2.1 is in the library and is the default.");
         else {
-            xg::put(o, "No OS found: put OS 1.2.1 in upgrade/, then start again.");
+            xg::put(o, "No OS found: put OP-XY 1.2.1 in upgrade/, then start again.");
             if (passes) *passes = false;
         }
         *o.at = 0;
         return sv.reason;
     }
-    return sv.adopted == 2 ? "OS 1.2.1 is in the library and is the default." :
-           sv.adopted == 1 ? "OS 1.2.1 is the default." :
-           sv.cset == 2    ? "OS 1.2.1's content list is in the library." :
+    return sv.adopted == 2 ? "OP-XY 1.2.1 is in the library and is the default." :
+           sv.adopted == 1 ? "OP-XY 1.2.1 is the default." :
+           sv.cset == 2    ? "OP-XY 1.2.1's content list is in the library." :
                              "";
 }
 
@@ -797,13 +799,13 @@ const char* undo_change(uint32_t row, bool& done) {
             code = pack_save(pack_off, k.id);
             if (!code && k.source[0]) code = pack_save(pack_off, k.source);
         } else code = pack_save(pack_on, k.id);
-        if (code) return code == xyf::usbp::s_busy ? "Busy: try again." : "Cannot save the pack change.";
+        if (code) return code == xyf::usbp::s_busy ? "Busy: try again." : "Can't save the pack change.";
         break;
     }
     case xch::k_base: { // #413: the base the last boot started, picked again (saved once quiet, as a pick)
         const char* was = base_applied();
         const uint32_t i = was ? index_of(was) : ~0u;
-        if (i == ~0u) return "Cannot find the firmware it was.";
+        if (i == ~0u) return "Can't find the firmware it was.";
         base_pick(i);
         break;
     }

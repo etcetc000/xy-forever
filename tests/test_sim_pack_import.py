@@ -5,6 +5,7 @@ without them). No device access."""
 import contextlib
 import hashlib
 import io
+import itertools
 import json
 import random
 import tempfile
@@ -112,6 +113,16 @@ class PackSetup(unittest.TestCase):
         stored = (self.root / 'xy-forever/log/menu.txt').read_text()
         return [line.split(' ', 2)[2] for line in stored.splitlines() if ' plan: ' in line]
 
+    def dots(self, logged):
+        """#418: the progress screen's dots (of 400) at each redraw the simulator logged after line `logged`: lit
+        whole by the time the plan boots, never fewer than before."""
+        lines = self.sim.log.read_text(errors='replace').splitlines()[logged:]
+        dots = [int(x.split(' dots=', 1)[1].split()[0]) for x in lines if ' dots=' in x]
+        if not dots or dots[-1] != 400:
+            return 'not all lit at the end: %s' % dots[-12:]
+        back = [(a, b) for a, b in itertools.pairwise(dots) if b < a]
+        return 'back: %s in %s' % (back, dots) if back else 'the plan done, its dots never back'
+
     def boot(self, filed=None, shown=True):
         """menu.converge mode 1, as PLAY on the menu's first row, until the OS runs; then back to the menu (a power-on
         holding PLAY). The plan's steps as the menu log has them, (step, steps, label); job.status showed some of them
@@ -119,6 +130,7 @@ class PackSetup(unittest.TestCase):
         while the menu log's file already had their line (#376)."""
         hang_deadline = time.monotonic() + bounds.WAIT_S
         self.counts = []  # #413: job.status while it ran: (step, done, total, steps)
+        logged = len(self.sim.log.read_text(errors='replace').splitlines())
         while (code := moddev.converge(self.dev, 1)[0]) == ids.S_BUSY:
             self.assertLess(time.monotonic(), hang_deadline)
             self.sim.advance(50)
@@ -143,6 +155,7 @@ class PackSetup(unittest.TestCase):
                 except FileNotFoundError:  # between its unlink and the .part's rename
                     pass
             self.sim.advance(20)
+        self.assertEqual(self.dots(logged), 'the plan done, its dots never back')
         self.sim.control('power play')
         self.sim.wait_listening(30.0)
         self.dev = self.connect()
@@ -194,13 +207,13 @@ class PackImport(PackSetup):
         cut short: image; a member damaged: its CRC-32 or its deflate stream)."""
         (self.inbox / 'test.tfw').write_bytes(self.data[:-32] + bytes(32))  # its padding
         self.assertEqual(self.change('enable', 'test.tfw'), ids.S_OK)
-        self.assertEqual(self.stopped(), 'Failed: Importing test.tfw (%d).' % ids.S_IMAGE)
+        self.assertEqual(self.stopped(), 'Failed: Importing a content pack (%d).' % ids.S_IMAGE)
         sample = zipfile.ZipFile(io.BytesIO(package(ROWS))).getinfo(ROWS[2][0])
         at = 0x380 + 256 + sample.header_offset + 30 + len(ROWS[2][0]) + 16  # in the sample's data, past its header
         damaged = bytearray(self.data)
         damaged[at] ^= 1
         (self.inbox / 'test.tfw').write_bytes(bytes(damaged))
-        self.assertIn(self.stopped(), ['Failed: Importing test.tfw (%d).' % c for c in (ids.S_CRC, ids.S_IMAGE)])
+        self.assertIn(self.stopped(), ['Failed: Importing a content pack (%d).' % c for c in (ids.S_CRC, ids.S_IMAGE)])
         self.assertFalse(self.retained.exists())
         self.assertFalse(self.live.exists())
 
@@ -210,7 +223,7 @@ class PackImport(PackSetup):
         self.assertEqual(self.change('enable', 'test.tfw'), ids.S_OK)
         self.assertEqual(
             self.stopped(lambda: self.sim.set('fail_write_open', 2)),  # a member's sealed file: A's create fails, and
-            'Failed: Importing test.tfw (%d).' % ids.S_STORAGE,  # again after mkdir -p
+            'Failed: Importing a content pack (%d).' % ids.S_STORAGE,  # again after mkdir -p
         )
         site, detail = self.stopped_at()
         self.assertEqual(site & 0xFFFF, 2 << 8 | 1)  # extract step, the member's open
@@ -229,7 +242,7 @@ class PackImport(PackSetup):
         tmp.mkdir(exist_ok=True)
         (tmp / ('put-%08x-b10b1a5e' % len(SAMPLE))).write_bytes(b'left by a cut import')
         self.assertEqual(self.change('enable', 'test.tfw'), ids.S_OK)
-        self.assertEqual(self.boot(), [(1, 2, 'Importing test.tfw'), (2, 2, 'Saving settings')])
+        self.assertEqual(self.boot(), [(1, 2, 'Importing a content pack'), (2, 2, 'Saving settings')])
         blob = self.root / 'xy-forever/blobs' / hashlib.sha256(SAMPLE).hexdigest()
         for name in ('hand.wav', 'copy.wav'):
             sample = self.live / 'samples' / name
@@ -269,16 +282,18 @@ class PackImport(PackSetup):
         (self.inbox / 'test.tfw').write_bytes(data)
         self.assertEqual(self.change('enable', 'test.tfw'), ids.S_OK)
         before = self.sim.status()['to_a']
-        self.assertEqual(self.boot(), [(1, 2, 'Importing test.tfw'), (2, 2, 'Saving settings')])
+        self.assertEqual(self.boot(), [(1, 2, 'Importing a content pack'), (2, 2, 'Saving settings')])
         requests = self.sim.status()['to_a'] - before
         # #279: 256 writes and 128 source reads per MiB (8 KiB each, read ahead), plus the fixed steps and the plan's
         # own (its record, the boot); 4 KiB reads add 128 a MiB, a read-back 256, the seal path's copy more
         self.assertLessEqual(requests, 384 * mib + BOOT_REQUESTS, requests)
         self.assertEqual((self.live / 'samples/b.wav').read_bytes(), noise[::-1])
-        self.assertIn('plan: done | Importing test.tfw | 3', self.plan_lines())  # #413: the members it extracted
+        self.assertIn('plan: done | Importing a content pack | 3', self.plan_lines())  # #413: the members it extracted
         # #413: the import's count is its files from the first member on (seven eighths each when extracted, whole when
         # linked): it rises while they are extracted (it read 0 until linking began) and never goes back
-        counts = [(d, t, n) for step, d, t, n in self.counts if step[2] == 'Importing test.tfw' and t]  # (its end: 0)
+        counts = [
+            (d, t, n) for step, d, t, n in self.counts if step[2] == 'Importing a content pack' and t
+        ]  # (its end: 0)
         self.assertTrue(any(0 < done < 3 for done, _, _ in counts), counts)
         self.assertTrue(all(done >= (steps - 1) * 7 // 8 and total == 3 for done, total, steps in counts), counts)
         self.assertEqual([done for done, _, _ in counts], sorted(done for done, _, _ in counts))
