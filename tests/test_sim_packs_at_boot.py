@@ -300,22 +300,13 @@ class PacksAtBoot(I.PackSetup):
                 self.assertLess(time.monotonic(), deadline, self.saved())
                 self.sim.advance(100)
 
-        def hold_m4():
-            """#187: m4 held until its band is full (the delete or the undo), then let go."""
-            done = sum('] menu: hold ' in line and ', done at ' in line for line in log())
-            key(M4, 1)
-            deadline = time.monotonic() + bounds.WAIT_S
-            while sum('] menu: hold ' in line and ', done at ' in line for line in log()) == done:
-                self.assertLess(time.monotonic(), deadline, 'the hold')
-                self.sim.advance(100)
-            key(M4, 0)
-
-        # #293: the Changes row (after Content) counts the pack turned on; holding m4 on its row undoes it
+        # #293: the Changes row (after Content) counts the pack turned on; m4's press on its row undoes it (#413: no
+        # hold, as on Content)
         press(M1)
         changes('Changes: 1: Fixture Pack=on')
         for k in home_row('changes'):
             press(k)
-        hold_m4()  # its first row undone
+        press(M4)  # its first row undone
         changes('No changes:')
         saved(('', None))
         self.assertIn('] menu: undo change 0: Fixture Pack stays off.', '\n'.join(log()))
@@ -345,8 +336,7 @@ class PacksAtBoot(I.PackSetup):
             ]
         )
         listed = 'pack row: Fixture Pack | %%d | %s | official firmware | 1.2.3 | Tester' % size(kib(unpacked))
-        marked = [
-            'pack result: Deleted at the next boot: frees %s.' % size(kib(len(data))),
+        marked = [  # #413: no line saying so: the row and the free space after the next boot show it
             listed % 26,  # #413: still listed, marked (and its change), no longer on
             'pack page: 1 rows, %s free, the list' % size(free + kib(len(data))),
         ]
@@ -354,7 +344,7 @@ class PacksAtBoot(I.PackSetup):
         page(marked)
         saved(('test.tfw', 'test.tfw'))  # its on kept
         press(M4)  # undone on Content: on, as it was
-        page(['pack result: Kept: not deleted.', listed % 11, 'pack page: 1 rows, %s free, the list' % size(on_after)])
+        page([listed % 11, 'pack page: 1 rows, %s free, the list' % size(on_after)])
         saved(('test.tfw', None))
         press(M4)
         page(marked)
@@ -364,7 +354,7 @@ class PacksAtBoot(I.PackSetup):
         changes('Changes: 1: Fixture Pack=delete')
         for k in home_row('changes'):
             press(k)
-        hold_m4()  # its first row undone
+        press(M4)  # its first row undone: the mark goes, its on comes back
         changes('Changes: 1: Fixture Pack=on')
         saved(('test.tfw', None))
         # marked again: the next boot removes it (the plan's step), the mark and its on go with it
@@ -408,6 +398,45 @@ class PacksAtBoot(I.PackSetup):
         pick(BASE, 'knob2-')  # back: still off (before #413 its own list turned it on again)
         self.assertTrue(self.retained.exists())
         self.assertFalse(self.live.exists())
+
+    def test_a_firmware_pick_is_its_own_row_and_one_press_undoes_it(self):
+        """#413: a firmware picked on home is a Changes row naming the firmware (it read "saved setup = apply" while no
+        boot had written the applied record, and could not be undone); m4's press on it picks the firmware the last
+        boot started again, saved, and the next boot starts that one as if nothing had changed: no plan step."""
+
+        def log():
+            return self.sim.log.read_text(errors='replace').splitlines()
+
+        def press(*keys):
+            for k in keys:
+                for pressed in (1, 0):
+                    self.assertEqual(self.dev.call(ids.KEY, struct.pack('<II', k, pressed))[0], ids.S_OK)
+
+        def until(got, want):
+            deadline = time.monotonic() + bounds.WAIT_S
+            while got() != want:
+                self.assertLess(time.monotonic(), deadline, (got(), want))
+                self.sim.advance(100)
+
+        def changes():
+            got = [line.split('] menu: changes ', 1)[1] for line in log() if '] menu: changes ' in line]
+            return got[-1] if got else None
+
+        def saved():  # the saved base, once written and read back (None: busy)
+            f = packs.saved(self.dev)[1]
+            return f and (f['base'], f['record'], f['saving'])
+
+        until(changes, 'No changes:')
+        press(*[KNOB1_BACK] * 5, xyf_host.KEYS['knob2+'])  # home's firmware row: knob 2 picks the next base
+        until(saved, ('opxy-121-stock', 1, 0))
+        until(changes, 'Changes: 1: firmware=OP-XY 1.2.1 (stock copy) 1.2.1')
+        press(*row(2), M4)  # the Changes row, its one row undone at once
+        until(changes, 'No changes:')
+        until(saved, (BASE, 1, 0))
+        after = '\n'.join(log()).split('] menu: undo change 0: ', 1)[1]
+        drawn = [line.split('] menu: changes ', 1)[1] for line in after.splitlines() if '] menu: changes ' in line]
+        self.assertEqual(drawn, ['No changes:'])  # straight there: no "other changes" while the pick is saved
+        self.assertEqual(self.boot(shown=False), [])  # the base the last boot started: nothing to do
 
     def test_a_pack_teenage_engineering_installed_counts_as_installed(self):
         """A pack folder in content/dlc without our records (teenage engineering's updater put it there) is installed
