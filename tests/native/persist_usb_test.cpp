@@ -116,6 +116,13 @@ void converge_begin(U32 why) {
 }
 U32 converge_once(const char*) { return P::s_unsupported; }
 U32 moved(bool) { return 0; }
+namespace m { // the progress screen (xyf_mods.hpp): mark() lights every dot before the boot
+struct Progress {
+    U32 complete;
+};
+void plan_complete(Progress& p) { p.complete = 1; }
+}
+m::Progress run;
 }}
 #define XYF_MODS_PAGE 1
 #define XYF_OR_MTP_BUSY
@@ -212,6 +219,7 @@ TEST_CASE("USB: save only the latest completed package once and verify the start
     catalog.items[1].flags = xyf::catalog::flag_usable;
     REQUIRE(m::mark() == 1);
     REQUIRE(m::sv.stage == m::sv_marking);
+    CHECK(m::run.complete == 1);
     const U32 bytes = U32(config_io::saved.size());
     REQUIRE(m::startup_applied(work.raw, bytes));
     work.raw[0] ^= 1;

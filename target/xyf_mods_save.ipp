@@ -374,6 +374,7 @@ uint32_t check() {
         sv.ops = xc::op_switch | xc::op_record | xc::op_default;
         sv.step_now = 0;
         sv.plan_steps = 2;
+        plan_ms = xyf::step_times::content_ms + xyf::step_times::record_ms; // #418: the two steps' shares
         sv.next = sv_switch;
         sv.stage = sv_pack_scan;
         return 1;
