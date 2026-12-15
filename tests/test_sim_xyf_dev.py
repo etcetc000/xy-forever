@@ -127,6 +127,33 @@ class DevEntry(Switch, unittest.TestCase):
 
     @pytest.mark.gate
     @pytest.mark.uses('sim/')
+    def test_saved_firmware_with_mods_off_has_no_pending_undo(self):
+        lines = []
+        self.assertEqual(dev_persist.run(self.dev, self.image, BUILD, dev_entry.OPEN_XY, lines.append), 0, lines)
+        self.wait_os()
+        applied = self.root / 'xy-forever/applied.json'
+        prior = applied.read_bytes()
+        self.assertIn(('base=%s\n' % dev_persist.BUILDS[0]).encode(), native_json.config_text(prior))
+
+        # A mods-off update preserves the old mod setup. Save a different firmware on that build.
+        self.sim.set('mods', 1)
+        previous = self.sim.status()['power_ons']
+        self.sim.control('power plain')
+        self.wait_os(previous)
+        self.menu_again()
+        self.assertEqual(dev_persist.run(self.dev, self.stock, {}, dev_entry.CUSTOM, lines.append), 0, lines)
+        self.wait_os()
+        start = len(self.sim.log.read_bytes())
+        self.menu_again()
+        self.assertEqual(self.default(), dev_persist.BUILDS[1])
+        self.assertEqual(applied.read_bytes(), prior)
+        self.sim.advance(1000)
+        log = self.sim.log.read_bytes()[start:].decode(errors='replace')
+        changes = [line.split('] menu: changes ', 1)[1] for line in log.splitlines() if '] menu: changes ' in line]
+        self.assertEqual(changes[-1], 'No changes:')
+
+    @pytest.mark.gate
+    @pytest.mark.uses('sim/')
     def test_stage_replaced_before_save_is_refused(self):
         (slot, token), _ = dev_persist.stage(self.dev, self.image, BUILD, dev_entry.OPEN_XY)
         (other, latest), _ = dev_persist.stage(self.dev, self.stock, {}, dev_entry.CUSTOM)
