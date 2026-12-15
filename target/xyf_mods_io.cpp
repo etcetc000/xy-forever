@@ -734,26 +734,22 @@ uint32_t pack_save(uint32_t what, const char* name) {
         if (rec.state == xg::failed) rec.state = xg::unread; // pump reads it again
         return xyf::usbp::s_busy;
     }
-    const char* base = config_base();
-    if (!base) return xyf::usbp::s_state;
 #if defined(XYF_TFW_CHECK)
-    char key[40];
-    pack_key(key, base);
     uint32_t had = 0;
-    if (!xg::value(pack_view, text_length(pack_view), key, had)) { // this base's first save: its enabled packs stay on
+    if (!pack_on_list(had)) { // the first save: the enabled packs stay on
         if (usb_service::page_claim()) return xyf::usbp::s_busy;
         const uint32_t code = usb_service::pack_scan_now(pk_actual);
         if (code) return code;
         for (uint32_t k = 0; k != pk_actual.count; ++k)
-            if (pk_actual.packs[k].kind == xpk::k_enabled && !pack_edit(pe_on, base, pk_actual.packs[k].id))
+            if (pk_actual.packs[k].kind == xpk::k_enabled && !pack_edit(pe_on, pk_actual.packs[k].id))
                 return xyf::usbp::s_too_large;
     }
 #endif
     if (!pack_edit(what == pack_on   ? pe_on :
                    what == pack_off  ? pe_off :
-                   what == pack_keep ? pe_unmark :
+                   what == pack_keep ? pe_unmark_only :
                                        pe_mark,
-                   base, name))
+                   name))
         return xyf::usbp::s_too_large;
     ++ppick.flips;
     ppick.since = units();
@@ -790,10 +786,9 @@ const char* undo_change(uint32_t row) {
         if (!a || r.ref >= a->count) return "Content packs: not read yet.";
         const xpk::Pack& k = a->packs[r.ref];
         uint32_t code = s_ok;
-        if (r.kind == xch::k_delete) { // unmarked (by either name), and on again when it is on now
+        if (r.kind == xch::k_delete) { // unmarked (by either name): its on or off as saved before (#413)
             code = pack_save(pack_keep, k.id);
-            if (!code && k.source[0]) code = pack_save(pack_keep, k.source);
-            if (!code && k.kind == xpk::k_enabled) code = pack_save(pack_on, k.id);
+            if (!code && k.source[0] && pack_marked(k.source)) code = pack_save(pack_keep, k.source);
         } else if (r.on) { // off again, by either name
             code = pack_save(pack_off, k.id);
             if (!code && k.source[0]) code = pack_save(pack_off, k.source);
@@ -819,7 +814,7 @@ bool pack_marked(const char* name) {
 
 void pack_unmark(const char* name) {
     if (sv.stage != sv_idle || (rec.state != xg::present && rec.state != xg::none) || !pack_marked(name)) return;
-    if (!pack_edit(pe_unmark_only, "", name)) return;
+    if (!pack_edit(pe_unmark_only, name)) return;
     ++ppick.flips;
     ppick.since = units();
     ch_due = 1;
@@ -846,12 +841,8 @@ void pack_marks_tidy(const xpk::Actual& a) {
 }
 
 bool pack_wanted(const char* id, const char* source, bool enabled) {
-    const char* base = config_base();
-    if (!base) return enabled;
-    char key[40];
-    pack_key(key, base);
     uint32_t n = 0;
-    const char* on = xg::value(pack_view, text_length(pack_view), key, n);
+    const char* on = pack_on_list(n);
     if (!on) return enabled;
     return xpk::listed(on, n, id) || (source[0] && xpk::listed(on, n, source));
 }

@@ -32,7 +32,7 @@ uint32_t menu_pause_us() {
     // and the frames are the pass (the pause was a fifth of a 20 ms slice's time).
     if (job_running_not_gc()) return 0u;
 #if defined(XYF_TFW_CHECK)
-    if (pack_job_running() || pack_import_active) return 0u; // (a host's import too: #279 paused it 0.5 ms)
+    if (pack_job_running() || pack_import_active) return 0u; // (the Content page's peek too)
 #endif
 #endif
     return 5000u;
@@ -68,34 +68,7 @@ const char* host_activity() {
 #if defined(XYF_USB_FILE_WRITE)
     if (job_state == job_busy && job_usb) return host_line(job_kind == 1 ? line_content : line_build);
 #endif
-#if defined(XYF_TFW_CHECK) && defined(XYF_USB_FILE_WRITE)
-    // #416: with its moving bar; #425: never the Content page's peek (its reading, no import)
-    if (pack_import_active && !pack_import_peeking && !plan_steps_now) return "USB: importing a pack";
-#endif
     return host_change && now() - host_change_ms < host_activity_ms ? host_line(host_change) : nullptr;
-}
-bool host_progress(uint32_t& done, uint32_t& total) {
-    done = total = 0;
-#if defined(XYF_USB_FILE_WRITE)
-    if (stream_open || stream_ending) {
-        done = stream_received;
-        total = stream_size;
-        return true;
-    }
-    if (put_expected && result.put_received != put_expected) {
-        done = result.put_received;
-        total = put_expected;
-        return true;
-    }
-#endif
-#if defined(XYF_TFW_CHECK) && defined(XYF_USB_FILE_WRITE)
-    if (pack_import_active && !pack_import_peeking && !plan_steps_now) {
-        done = pack_import_done;
-        total = pack_import_total;
-        return true;
-    }
-#endif
-    return false;
 }
 const char* version_label() { return "v" XYF_VERSION; }
 // A separate text until the hash settles: the pointer changes when it does, and the Info page redraws.
@@ -393,7 +366,6 @@ static U32 home_receive_chunk() {
             status_only(type, seq, P::s_busy);
         else if (type == P::t_uninstall_start) uninstall_command(seq, payload, length);
 #if defined(XYF_TFW_CHECK)
-        else if (type == P::t_packs_manage) packs_manage(seq, payload, length);
         else if (pack_import_active && type != P::t_status && type != P::t_screen && type != P::t_key && // #291: STOP
                  type != P::t_menu_log && type != P::t_job_status) // #375: what reads RAM only answers too
             status_only(type, seq, P::s_busy);

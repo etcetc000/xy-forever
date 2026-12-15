@@ -42,6 +42,13 @@ void rescan(State& s, const catalog::Catalog* catalog) {
     const char *const note = s.settings_note, *const result = s.pack_result, *const said = s.changes_note;
     const bool hold = s.hold, timed = s.hold_timed;
     const uint32_t since = s.hold_since, fill = s.hold_fill;
+    // The packs as read (the caller's): kept on every screen, so no frame shows them gone while they are read again
+    const char* const* const pack_names = s.pack_names;
+    const uint8_t* const pack_flags = s.pack_flags;
+    const char* const* const pack_facts = s.pack_facts;
+    const char *const pack_note = s.pack_note, *const disk_text = s.disk_text;
+    const uint32_t pack_count = s.pack_count, pack_fact = s.pack_fact;
+    const bool pack_ready = s.pack_ready, disk_short = s.disk_short;
     uint8_t rows[settings::sections + settings::rows];
     for (uint32_t i = 0; i != settings::sections; ++i) rows[i] = s.settings_rows[i];
     for (uint32_t i = 0; i != settings::rows; ++i) rows[settings::sections + i] = s.setting_value[i];
@@ -52,6 +59,14 @@ void rescan(State& s, const catalog::Catalog* catalog) {
 #if defined(XYF_SETTING_OPTIONS)
     for (uint32_t i = 0; i != settings::sections; ++i) s.settings_rows[i] = rows[i];
     for (uint32_t i = 0; i != settings::rows; ++i) s.setting_value[i] = rows[settings::sections + i];
+    s.pack_names = pack_names;
+    s.pack_flags = pack_flags;
+    s.pack_facts = pack_facts;
+    s.pack_note = pack_note;
+    s.disk_text = disk_text;
+    s.pack_count = pack_count;
+    s.pack_ready = pack_ready;
+    s.disk_short = disk_short;
     if (!keep) return;
     s.screen = screen;
     s.entry = entry;
@@ -67,8 +82,9 @@ void rescan(State& s, const catalog::Catalog* catalog) {
     s.hold_since = since;
     s.hold_fill = fill;
     if (!packs) return;
-    s.pack_reload = true; // read again (a rescan can follow any change on the device)
+    s.pack_reload = true; // read again (a rescan can follow any change on the device), the last reading shown meanwhile
     s.pack_selected = pack;
+    s.pack_fact = pack_fact;
     s.pack_result = result;
     s.pack_op = op; // a flip made as a job ended: saved once the list is read again
 #endif
@@ -83,7 +99,7 @@ const char* boot_label(const State& s) {
     if (s.catalog && s.catalog->default_index < s.catalog->count)
         return s.catalog->items[s.catalog->default_index].name;
     if (s.storage == storage_ready) return "Continue (no default firmware set)";
-    return "Continue (built-in OP-XY)";                                    // offline modes: the embedded stock OS
+    return "Continue (built-in OP-XY)"; // offline modes: the embedded stock OS
 }
 
 #if defined(XYF_SETTING_OPTIONS)
@@ -98,7 +114,7 @@ uint32_t home_rows(const State& s, uint32_t* rows) {
     if (!s.no_firmware) {
         rows[n++] = item_content;
         if (!s.mods_off) rows[n++] = item_mods;
-        if (s.changes_count) rows[n++] = item_changes;   // only while the next boot changes something
+        if (s.changes_count) rows[n++] = item_changes; // only while the next boot changes something
     }
     rows[n++] = item_settings;
     return n;
@@ -125,7 +141,7 @@ uint32_t bases(const State& s, uint32_t* rows) { // #407: every firmware that bo
     return n;
 }
 
-const char* main_note(const State& s) {     // a refused key's line; the saved selection's while it stands
+const char* main_note(const State& s) { // a refused key's line; the saved selection's while it stands
     if (s.note) return s.note;
     if (storage_down(s)) return 0;
     return s.continue_note ? s.continue_note : s.refusal_disk;
@@ -158,7 +174,7 @@ uint32_t setting_value(const State& s, uint32_t row) {
 }
 
 namespace {
-// m4 pressed where holding it deletes, undoes or uninstalls: the band from the next pass (hold_step).
+// m4 pressed where holding it undoes or uninstalls: the band from the next pass (hold_step).
 Action hold_begin(State& s) {
     s.hold = true;
     s.hold_timed = false;
@@ -281,6 +297,7 @@ Action firmware_key(State& s, uint32_t k) {
 Action pack_toggle(State& s) {
     const uint8_t f = s.pack_flags[s.pack_selected];
     if (!(f & pf_ours)) s.pack_result = "Installed: always on.";
+    else if (f & pf_marked) s.pack_result = "Deleted at the next boot: m4 undoes it.";
     else if (!(f & pf_on) && (f & pf_unavailable)) s.pack_result = "Not made for this firmware.";
     else {
         s.pack_op = pack_op_toggle;
@@ -291,8 +308,8 @@ Action pack_toggle(State& s) {
 // #187: the Content page (pack . on/off) and a pack's own page (fact . value), as the Mods page: knob 1 turns the list
 // (clamped), its push opens the pack's page (from the list); knob 2 sets the on/off (clockwise on), its push steps it
 // (on a pack's page only while on/off is the selected fact). m1 back; SHIFT + m3 every pack on, or off when all are on;
-// holding m4 on the list deletes the selected pack (the hold band: only m4's release counts while it shows).
-// -, +, PLAY and STOP do nothing.
+// m4 on the list marks the selected pack for deletion (#413: as every change, the next boot does it), or takes the mark
+// away again. -, +, PLAY and STOP do nothing.
 Action content_key(State& s, uint32_t k) {
     const uint32_t m3 = key_track1 + 2, m4 = key_track1 + 3;
     const bool list = s.screen == Screen::content;
@@ -308,8 +325,9 @@ Action content_key(State& s, uint32_t k) {
         return Action::redraw;
     }
     if (list && k == m4 && !s.shift_held && pack_deletable(s)) {
+        s.pack_op = s.pack_flags[s.pack_selected] & pf_marked ? pack_op_keep : pack_op_delete;
         s.pack_result = 0;
-        return hold_begin(s);
+        return Action::redraw;
     }
     const bool turn = (k & key_turn) != 0, forward = (k & ~(key_turn | knob_bits)) == key_plus;
     if (!turn && k - key_knob1 >= knobs) return Action::none;
@@ -328,7 +346,8 @@ Action content_key(State& s, uint32_t k) {
         return Action::redraw;
     }
     if (knob != 2 || (!list && s.pack_fact)) return Action::none;
-    if (turn && forward == ((s.pack_flags[s.pack_selected] & pf_on) != 0)) return Action::none; // already so
+    const uint8_t f = s.pack_flags[s.pack_selected];
+    if (turn && !(f & pf_marked) && forward == ((f & pf_on) != 0)) return Action::none; // already so
     return pack_toggle(s);
 }
 }
@@ -559,13 +578,12 @@ Action hold_step(State& s, uint32_t now_ms) {
             s.hold = false;
             return Action::uninstall;
         }
-        if (changes ? !s.change_titles : !s.pack_ready) return Action::none; // a rescan: once the list is back
+        if (changes && !s.change_titles) return Action::none; // a rescan: once the list is back
         s.hold = false;
         if (changes && s.changes_selected < s.changes_shown) {
             s.entry = s.changes_selected;
             return Action::undo_change;
         }
-        if (!changes && pack_deletable(s) && !s.pack_op) s.pack_op = pack_op_delete;
         return Action::redraw;
     }
     uint32_t fill = 0;
@@ -575,8 +593,7 @@ Action hold_step(State& s, uint32_t now_ms) {
     return Action::redraw;
 }
 uint32_t hold_due(const State& s) {
-    if (!s.hold || !s.hold_timed ||
-        (s.screen == Screen::changes ? !s.change_titles : s.screen != Screen::uninstall && !s.pack_ready))
+    if (!s.hold || !s.hold_timed || (s.screen == Screen::changes && !s.change_titles))
         return 0; // (a rescan: the list's read is the next event)
     return s.hold_since + (s.hold_fill + 1) * hold_step_ms;
 }

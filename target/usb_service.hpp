@@ -274,25 +274,22 @@ bool home_usb();
 // host_seen_ms (the USB mark: steady under scripts/keepalive.sh, one status call about every 2.5 s, and out
 // within 5 s of the host's last frame). host_activity: while a job started over USB runs ("USB: building
 // Open-XY", "USB: changing content"), or within host_activity_ms of a request that changes something
-// ("USB: receiving a file", "USB: writing files", "USB: installing XY Forever", ...), that line; else null. First of
-// all (#314), while replies cannot be written (Result reply_out_ms): "USB: replies are not getting out. Reconnect
-// the cable.", so a USB link that stopped answering while the menu runs is never silent.
+// ("USB: installing XY Forever", "USB: setting the default", ...; #413: never a file write), that line; else
+// null. First of all (#314), while replies cannot be written (Result reply_out_ms): "USB: replies are not getting
+// out. Reconnect the cable.", so a USB link that stopped answering while the menu runs is never silent.
 // version_label: "v" and the release version HELLO reports (XYF_VERSION), the home page's corner.
 // image_label: "image " and the image HELLO reports (8 hex digits; "..." until known; "unknown"); another
 // pointer once the hash settles (image_step, about 0.5 s after the menu starts), so a drawn Info page can tell.
 static const uint32_t host_seen_ms = 5000, host_activity_ms = 2000;
 bool host_seen();
 #if defined(XYF_MTP_USB)
-// The screen's MTP mark: the composite is up and a transfer runs or an MTP command arrived within mtp_seen_ms (5 s).
+// The screen's MTP mark: the composite is up and a transfer runs, or an MTP command arrived or an operation ended within
+// mtp_seen_ms (5 s).
 bool mtp_seen();
 #endif
 // 188: the marks the screen shows: bit 0 host_seen (USB), bit 1 mtp_seen (MTP; 0 without the composite).
 uint32_t host_marks();
 const char* host_activity();
-// #416: host work the screen shows moving (with its activity line): a file the host writes (staged or streamed, its
-// read-back included) or a pack it imports (packs.manage; a boot plan's has the progress screen). done of total (total
-// 0: not known); false: none.
-bool host_progress(uint32_t& done, uint32_t& total);
 const char* version_label();
 const char* image_label();
 #if defined(XYF_USB_FILE_WRITE)
@@ -420,7 +417,7 @@ uint32_t setup_store(bool done);
 void plan_progress(uint32_t step, uint32_t steps, const char* label);
 #if defined(XYF_TFW_CHECK)
 struct PackJobView {
-    uint32_t state, id, error, status, done, total;
+    uint32_t state, id, error, status, done, total, members; // members: an import's, extracted this run
     const char* folder;
 };
 uint32_t pack_scan(xyf::packs::Actual& a);
@@ -437,7 +434,7 @@ uint32_t pack_job_stop();
 // or the sizes are not known yet).
 const xyf::packs::Actual* content_packs(const char* const*& names);
 const char* disk_refusal();
-// The packs read again at the next chance (a host's packs.manage save may name a .tfw it put in the inbox after
+// The packs read again at the next chance (a host's config.set save may name a .tfw it put in the inbox after
 // the last reading; its change and Home's pending state follow once read).
 void content_stale();
 // A file put in the inbox (an MTP copy, a streamed write; path: its full path): a delete mark on its name goes (the
