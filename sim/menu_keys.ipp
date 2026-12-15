@@ -1,9 +1,11 @@
 // Part of sim/devices.cpp: the menu's and the Mods page's keys (as key_ui dispatch), included in place.
 #if defined(XYF_MODS_PAGE) && defined(XYF_SETTING_OPTIONS)
-// As key_ui's undo_change action (#293, #187): the Changes row's input put back, its line.
+// As key_ui's undo_change action (#293, #187): the Changes row's input put back (#413: a line only when it cannot be).
 void undo_change() {
-    sim_app.changes_note = xy_forever::mods_io::undo_change(sim_app.entry);
-    xyf_sim::log("menu: undo change %u: %s", sim_app.entry, sim_app.changes_note ? sim_app.changes_note : "-");
+    bool done = false;
+    const char* said = xy_forever::mods_io::undo_change(sim_app.entry, done);
+    sim_app.changes_note = done ? 0 : said;
+    xyf_sim::log("menu: undo change %u: %s", sim_app.entry, said ? said : "-");
 }
 #endif
 // The page on screen gets the key (key_ui dispatch): the Mods page or the menu.
@@ -29,6 +31,7 @@ void dispatch(uint32_t key, uint32_t pressed) {
     }
     if (sim_menu) {
         const xyf::menu::Action action = xyf::menu::key(sim_app, key, pressed != 0);
+        sim_line_key(); // #413: before the key's own line
         using xyf::menu::Action;
         if (action == xyf::menu::Action::open_mods) {
             sim_mods = true;
@@ -41,7 +44,7 @@ void dispatch(uint32_t key, uint32_t pressed) {
         if (boots && !mods_io::saving()) { // as key_ui (the page's own write: converge waits)
             if (const char* busy = usb_service::menu_busy()) { // key_ui: the line, back on the home rows
                 sim_app.screen = xyf::menu::Screen::main;
-                xyf_sim::log("menu: line: %s", busy);
+                sim_set_line(busy);
                 return;
             }
         }

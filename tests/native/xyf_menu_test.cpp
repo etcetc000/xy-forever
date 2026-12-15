@@ -366,27 +366,10 @@ TEST_CASE("Changes (#293, #187): home's count, the list, holding m4 undoes a row
         REQUIRE((press(s, k) == Action::none && s.screen == Screen::changes));
     REQUIRE((turn(s, 2, 1) == Action::none && turn(s, 1, -1) == Action::none));
     REQUIRE((turn(s, 1, 1) == Action::redraw && s.changes_selected == 1));
-    // Holding m4: the band (from the pass after the press), then the selected row's undo; let go first: nothing.
-    REQUIRE((menu::key(s, m4, true) == Action::redraw && s.hold));
-    REQUIRE(turn(s, 1, 1) == Action::none); // the band has the keys
-    menu::hold_step(s, 100);
-    REQUIRE((menu::key(s, m4, false) == Action::redraw && !s.hold));
-    REQUIRE((menu::key(s, m4, true) == Action::redraw && s.hold));
-    menu::hold_step(s, 1000);
-    REQUIRE((menu::hold_step(s, 1600) == Action::redraw && s.hold_fill == 6));
-    menu::rescan(s, &cat); // a rescan (an undo's save) keeps the page, its row and the hold
-    s.mods_off = false;
-    REQUIRE((s.screen == Screen::changes && s.changes_selected == 1 && s.hold && s.hold_fill == 6));
-    REQUIRE((menu::hold_step(s, 1000 + menu::hold_ms) == Action::none && s.hold && !menu::hold_due(s))); // no list yet
-    s.changes_count = s.changes_shown = 3; // the caller's next pass
-    s.pending = true;
-    s.change_titles = titles;
-    s.change_values = values;
-    s.change_keeps = keeps;
-    REQUIRE(menu::hold_due(s) == 1000 + 7 * (menu::hold_ms / menu::hold_steps));
-    REQUIRE((menu::hold_step(s, 1000 + menu::hold_ms) == Action::undo_change && s.entry == 1 && !s.hold));
-    menu::key(s, m4, false);
-    // A row that can't be undone here (the base): m4's press asks the caller, who says why; no band.
+    // #413: m4's press undoes the selected row at once (as on Content): no band, no hold; a row that can't be undone
+    // here asks the caller the same way, who says why.
+    REQUIRE((menu::key(s, m4, true) == Action::undo_change && s.entry == 1 && !s.hold && !menu::hold_due(s)));
+    REQUIRE((menu::key(s, m4, false) == Action::none && !s.hold));
     REQUIRE((turn(s, 1, 1) == Action::redraw && s.changes_selected == 2 && turn(s, 1, 1) == Action::none));
     REQUIRE((press(s, m4) == Action::undo_change && s.entry == 2 && !s.hold));
     REQUIRE((press(s, menu::key_track1) == Action::redraw && s.screen == Screen::main));
@@ -500,4 +483,32 @@ TEST_CASE("mods off (#393): no Mods row, no mods section in Settings, no safe bo
     // a rescan keeps it off
     menu::rescan(s, &cat);
     REQUIRE((s.mods_off && menu::home_rows(s, rows) == 3));
+}
+
+TEST_CASE("menu: a line only for information goes passing_ms after it is drawn; a failure stays until a key (#413)") {
+    cat.count = 1;
+    cat.default_index = 0;
+    strcpy(cat.items[0].id, "opxy-121");
+    strcpy(cat.items[0].name, "OP-XY 1.2.1");
+    cat.items[0].flags = 1;
+    menu::State s;
+    start_on(s, &cat, false);
+    s.storage = menu::storage_ready;
+    static const char note[] = "OS 1.2.1 is the default.";
+    menu::pass_line(s, note);
+    REQUIRE((!menu::passing_step(s, 1000) && menu::passing_due(s) == 1000 + menu::passing_ms)); // drawn from here
+    menu::rescan(s, &cat); // a library read keeps it, and its time
+    REQUIRE((!menu::passing_step(s, 1000 + menu::passing_ms - 1) && s.passing == note));
+    REQUIRE((menu::passing_step(s, 1000 + menu::passing_ms) == note && !s.passing && !menu::passing_due(s)));
+    REQUIRE(!menu::passing_step(s, 9000)); // gone once: one draw
+    menu::pass_line(s, note);
+    menu::pass_line(s, 0); // replaced (a failure, a new line): nothing passes
+    REQUIRE((!menu::passing_step(s, 1000) && !menu::passing_step(s, 9000) && !menu::passing_due(s)));
+    // A page's failure stays however long, until the next key press (its own line, if it fails again, after it).
+    s.screen = Screen::changes;
+    s.changes_note = "Busy: try again.";
+    REQUIRE((!s.pressed && s.changes_note));
+    REQUIRE((menu::key(s, menu::key_track1 + 1, true) == Action::none && !s.changes_note && s.pressed));
+    s.pressed = false;
+    REQUIRE((menu::key(s, menu::key_track1 + 1, false) == Action::none && !s.pressed)); // a release is no key press
 }

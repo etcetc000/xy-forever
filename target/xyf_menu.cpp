@@ -42,6 +42,11 @@ void rescan(State& s, const catalog::Catalog* catalog) {
     const char *const note = s.settings_note, *const result = s.pack_result, *const said = s.changes_note;
     const bool hold = s.hold, timed = s.hold_timed;
     const uint32_t since = s.hold_since, fill = s.hold_fill;
+#endif
+    const char* const passing = s.passing; // #413: home's passing line keeps its time
+    const uint32_t passing_since = s.passing_since;
+    const bool passing_timed = s.passing_timed;
+#if defined(XYF_SETTING_OPTIONS)
     // The packs as read (the caller's): kept on every screen, so no frame shows them gone while they are read again
     const char* const* const pack_names = s.pack_names;
     const uint8_t* const pack_flags = s.pack_flags;
@@ -55,6 +60,9 @@ void rescan(State& s, const catalog::Catalog* catalog) {
 #endif
     start(s, catalog, true);
     s.storage = storage; // 193: the view stays (the caller's loop updates it)
+    s.passing = passing;
+    s.passing_since = passing_since;
+    s.passing_timed = passing_timed;
     s.main_selected = row;
 #if defined(XYF_SETTING_OPTIONS)
     for (uint32_t i = 0; i != settings::sections; ++i) s.settings_rows[i] = rows[i];
@@ -247,8 +255,8 @@ Action clamp_turn(uint32_t& at, uint32_t last, uint32_t k) {
     return Action::redraw;
 }
 bool knob1_turn(uint32_t k) { return (k & key_turn) && turn_knob(k) == 1; }
-// #187: Changes (change . new value): knob 1 turns the list (clamped); holding m4 undoes the selected row (the hold
-// band; a row that can't be undone here: m4's press says why); m1 back. Rows have no page: -, +, PLAY, STOP and the
+// #187: Changes (change . new value): knob 1 turns the list (clamped); m4 undoes the selected row (a press, as on
+// Content; a row that can't be undone here: m4's press says why); m1 back. Rows have no page: -, +, PLAY, STOP and the
 // other knobs do nothing.
 Action changes_key(State& s, uint32_t k) {
     if (k == key_track1) {
@@ -259,7 +267,6 @@ Action changes_key(State& s, uint32_t k) {
     const uint32_t at = s.changes_selected;
     if (k == key_track1 + 3 && !s.shift_held && at < s.changes_shown) {
         s.changes_note = 0;
-        if (s.change_keeps && s.change_keeps[at]) return hold_begin(s);
         s.entry = at;
         return Action::undo_change;
     }
@@ -484,7 +491,10 @@ Action key(State& s, uint32_t k, bool pressed) {
     }
 #endif
     if (!pressed) return Action::none;
+    s.pressed = true; // #413: a failure's line stays until a key: the caller's home line, the pages' own here
+    s.settings_note = 0;
 #if defined(XYF_SETTING_OPTIONS)
+    s.pack_result = s.changes_note = 0;
     if (s.screen == Screen::main || s.screen == Screen::home_empty) return home_key(s, k);
     if (in_settings(s.screen)) return settings_key(s, k);
     if (s.screen == Screen::content || s.screen == Screen::pack) return content_key(s, k);
@@ -560,6 +570,23 @@ Action key(State& s, uint32_t k, bool pressed) {
 #endif
     return Action::none;
 }
+void pass_line(State& s, const char* line) {
+    s.passing = line;
+    s.passing_timed = false;
+}
+const char* passing_step(State& s, uint32_t now_ms) {
+    if (!s.passing) return 0;
+    if (!s.passing_timed) { // drawn from this pass
+        s.passing_timed = true;
+        s.passing_since = now_ms;
+        return 0;
+    }
+    if (now_ms - s.passing_since < passing_ms) return 0;
+    const char* gone = s.passing;
+    s.passing = 0;
+    return gone;
+}
+uint32_t passing_due(const State& s) { return s.passing && s.passing_timed ? s.passing_since + passing_ms : 0; }
 #if defined(XYF_SETTING_OPTIONS)
 namespace {
 const uint32_t hold_step_ms = hold_ms / hold_steps;
@@ -573,18 +600,8 @@ Action hold_step(State& s, uint32_t now_ms) {
     }
     const uint32_t held = now_ms - s.hold_since;
     if (held >= hold_ms) {
-        const bool changes = s.screen == Screen::changes;
-        if (s.screen == Screen::uninstall) { // #318: the caller starts it (the page stays: its line)
-            s.hold = false;
-            return Action::uninstall;
-        }
-        if (changes && !s.change_titles) return Action::none; // a rescan: once the list is back
         s.hold = false;
-        if (changes && s.changes_selected < s.changes_shown) {
-            s.entry = s.changes_selected;
-            return Action::undo_change;
-        }
-        return Action::redraw;
+        return s.screen == Screen::uninstall ? Action::uninstall : Action::redraw; // #318: the caller starts it
     }
     uint32_t fill = 0;
     while ((fill + 1) * hold_step_ms <= held) ++fill;
@@ -593,8 +610,7 @@ Action hold_step(State& s, uint32_t now_ms) {
     return Action::redraw;
 }
 uint32_t hold_due(const State& s) {
-    if (!s.hold || !s.hold_timed || (s.screen == Screen::changes && !s.change_titles))
-        return 0; // (a rescan: the list's read is the next event)
+    if (!s.hold || !s.hold_timed) return 0;
     return s.hold_since + (s.hold_fill + 1) * hold_step_ms;
 }
 #endif

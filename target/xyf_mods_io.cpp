@@ -557,10 +557,9 @@ bool menu_state(xyf::menu::State& a) {
                      k == xch::k_memory ? (1u << xyf::menu::item_mods | 1u << xyf::menu::item_settings) :
                                           1u << xyf::menu::item_mods; // a mod, safe mode, the saved setup
         }
-        // the base the last boot applied (the Firmware page's "running"): the applied record's, else the next one
-        const uint32_t r = ap.state == ap_present && applied_rec.state == xg::present && applied_rec.base[0] ?
-                               index_of(applied_rec.base) :
-                               b;
+        // the base the last boot applied (the Firmware page's "running"), else the next one
+        const char* was = base_applied();
+        const uint32_t r = was ? index_of(was) : b;
         const xyf::catalog::Item* running = c && r < c->count ? &c->items[r] : firmware;
         home_moved = firmware != a.firmware || known != a.mods_known || on != a.mods_on || marks != a.home_marks ||
                      running != a.running;
@@ -594,7 +593,7 @@ void converge_begin(uint32_t why) { // never the page: the list, its toggles and
     r.save_stage = 0;
     r.cancel = 0;
     r.reading = 0;
-    r.step_now = r.steps = r.plan_now = r.plan_steps = 0;
+    r.step_now = r.steps = r.counted = r.plan_now = r.plan_steps = 0;
     r.title = why == why_safe     ? "Booting without mods" :
               why == why_restore  ? "Restoring Open-XY" :
               why == why_power_on ? "Checking the saved setup" :
@@ -655,7 +654,8 @@ uint32_t converge_state() {
                                    uint32_t(converge_running);
 }
 
-const char* converge_reason() { // at sv_boot only why_adopt's line (converge_note): what it did
+const char* converge_reason(bool* passes) { // at sv_boot only why_adopt's line (converge_note): what it did
+    if (passes) *passes = sv.stage == sv_boot; // a note (a failure stays), but "No OS found" asks for one
     if (sv.stage != sv_boot) return sv.reason;
     if (sv.stay) return "Stopped after the last step: the changes are applied."; // #291
     if (sv.why == why_resume) return "The stopped changes are applied.";
@@ -669,7 +669,10 @@ const char* converge_reason() { // at sv_boot only why_adopt's line (converge_no
             xg::put(o, " boots by default.");
             xg::put(o, s != ~0u ? " OS 1.2.1 is on Firmware." : " No OS 1.2.1 in upgrade/.");
         } else if (s != ~0u) xg::put(o, "OS 1.2.1 is in the library and is the default.");
-        else xg::put(o, "No OS found: put OS 1.2.1 in upgrade/, then start again.");
+        else {
+            xg::put(o, "No OS found: put OS 1.2.1 in upgrade/, then start again.");
+            if (passes) *passes = false;
+        }
         *o.at = 0;
         return sv.reason;
     }
@@ -757,8 +760,9 @@ uint32_t pack_save(uint32_t what, const char* name) {
     return s_ok;
 }
 
-const char* undo_change(uint32_t row) {
+const char* undo_change(uint32_t row, bool& done) {
     const xch::List& l = changes_list;
+    done = false;
     if (row >= l.count || sv.stage != sv_idle) return 0;
     const xch::Row r = l.rows[row];
     m::Page& p = the_page;
@@ -796,9 +800,16 @@ const char* undo_change(uint32_t row) {
         if (code) return code == xyf::usbp::s_busy ? "Busy: try again." : "Cannot save the pack change.";
         break;
     }
-    case xch::k_base: return "The firmware changes back from a computer.";
+    case xch::k_base: { // #413: the base the last boot started, picked again (saved once quiet, as a pick)
+        const char* was = base_applied();
+        const uint32_t i = was ? index_of(was) : ~0u;
+        if (i == ~0u) return "Cannot find the firmware it was.";
+        base_pick(i);
+        break;
+    }
     default: return "Nothing to undo: the next boot applies it.";
     }
+    done = true;
     return undo_say(r);
 }
 
