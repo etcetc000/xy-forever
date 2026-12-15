@@ -1,4 +1,4 @@
-"""`xyf dev` (#284): a full firmware image, booted once on the OP-XY as a development library entry.
+"""`xyf dev` (#284): a full firmware image, booted once by default. For --persist see dev_persist.py.
 
 Any os.ldr the device would boot from its library: usually Open-XY's own build (`python sdk.py build --stock-os STOCK
 --out BUILD` writes BUILD/candidate/os.ldr and BUILD/candidate/content/: the catalog it extends and the machines' new
@@ -165,7 +165,7 @@ def which(image, stock_path, sdk):
         return CUSTOM
 
 
-def entry_files(image, content, kind=CUSTOM, needs_os=None):
+def entry_files(image, content, kind=CUSTOM, needs_os=None, *, slot=None):
     """The library entry: os.ldr, content/..., manifest.json and files.sha256. With content, an assembled set (its
     content/ files go over the official set); without, a plain firmware entry (the official content)."""
     digest = sha256(image)
@@ -178,7 +178,12 @@ def entry_files(image, content, kind=CUSTOM, needs_os=None):
         crc32='%08x' % (zlib.crc32(image) & 0xFFFFFFFF),
         sha256=digest,
     )
-    if content:
+    if slot:
+        # A standalone base with its own content (#407) can be picked again from Firmware.
+        fields.update(name='Development ' + slot[-1].upper(), source='xyf-persist', version=digest[:12])
+        if content:
+            fields.update(content='development')
+    elif content:
         fields.update(needs_os=needs_os or STOCK_SHA256, generation='dev-' + digest[:12], profile=PROFILE)
     files[package_records.NATIVE] = package_records.document(fields)
     try:
@@ -208,7 +213,11 @@ def stock_entries(dev, needs_os=None):
                 fields = package_records.parse(data, record)
             except ValueError:
                 fields = {}
-            if fields.get('sha256') == (needs_os or STOCK_SHA256) and 'generation' not in fields:
+            if (
+                fields.get('sha256') == (needs_os or STOCK_SHA256)
+                and 'generation' not in fields
+                and 'content' not in fields
+            ):
                 found.append(name)
             break
     if not found:

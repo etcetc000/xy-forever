@@ -3,6 +3,7 @@ rest it stands still (blocking, no CPU) until something is due; advance moves it
 moves it at once. --idle-wall (interactive runs only) lets idle device time follow the host's clock. Needs clang++
 and the private stock 1.2.1 images (skipped without them). No device access."""
 
+import contextlib
 import struct
 import tempfile
 import time
@@ -94,14 +95,17 @@ class EventClock(unittest.TestCase):
         sim.seed(self.dir / 'other')
         other = sim.Simulator(self.dir / 'other', self.dir / 'other.bin', binary=self.sim.binary).start()
         try:
-            them = host.Device(host.TcpPort(other.address), on_log=None)
-            self.sim.settle()
-            mine, theirs = self.clock(), other.status()['clock_ms']
-            self.dev.t.pause(5.0)
-            self.assertGreaterEqual(self.clock() - mine, 5000)
-            self.assertEqual(other.status()['clock_ms'], theirs)
-            self.assertEqual(them.hello()[0], 0)
-            them.t.close()
+            with contextlib.closing(host.TcpPort(other.address)) as port:
+                them = host.Device(port, on_log=None)
+                # Accepting this new client is work after start() settled the board.
+                self.assertEqual(them.hello()[0], 0)
+                other.settle()
+                self.sim.settle()
+                mine, theirs = self.clock(), other.status()['clock_ms']
+                self.dev.t.pause(5.0)
+                self.assertGreaterEqual(self.clock() - mine, 5000)
+                self.assertEqual(other.status()['clock_ms'], theirs)
+                self.assertEqual(them.hello()[0], 0)
         finally:
             other.stop()
 

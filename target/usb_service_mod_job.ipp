@@ -96,6 +96,9 @@ volatile U32 blob_collecting __attribute__((section(".data"))) = 0;
 volatile U32 package_active __attribute__((section(".data"))) = 0;
 volatile U32 package_file __attribute__((section(".data"))) = 0;
 volatile U32 package_ms __attribute__((section(".data"))) = 0;
+// Only a completed package window can authorize a startup change, once. Opening another
+// window invalidates the previous confirmation even if it publishes to the same slot.
+volatile U32 package_closed __attribute__((section(".data"))) = 0;
 uint8_t package_token[32] __attribute__((section(".data"))) = {0};
 volatile U32 recovery_pending __attribute__((section(".data"))) = 1;
 volatile U32 journal_present __attribute__((section(".data"))) = 0;

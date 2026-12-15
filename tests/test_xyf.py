@@ -218,6 +218,49 @@ class DevTest(Synthetic, unittest.TestCase):
         self.assertEqual(xyf.menu(args, lines.append, connect, menu), 2)
         self.assertEqual((lines, len(asked)), ([midi_menu.SENT, 'xyf menu: ...'], 2))
 
+    def test_windows_restart_then_persist(self):
+        """The installed command's menu handoff, protocol gate and save use one synthetic build and fake device."""
+        from test_dev_persist import Memory
+        from test_midi_menu import GREET_ANSWER
+
+        from xy_forever import dev_persist, package_store
+
+        dev = Memory()
+        dev.t = mock.Mock()
+        dev.list_dir = lambda folder: (0, [])
+        rt = mock.Mock(API_WINDOWS_MM=4, RtMidiError=RuntimeError)
+        inp, out = rt.MidiIn.return_value, rt.MidiOut.return_value
+        inp.get_ports.return_value = out.get_ports.return_value = ['OP-XY 1']
+        inp.get_message.return_value = (list(GREET_ANSWER), 0)
+
+        def connect(timeout, log, waiting):
+            self.assertTrue(waiting())
+            self.assertEqual(out.send_message.call_args_list, [mock.call(list(msg)) for msg in midi_menu.MESSAGES])
+            inp.close_port.assert_called_once_with()
+            out.close_port.assert_called_once_with()
+            return dev, 'sim', HELLO % '1.40'
+
+        build, lines = self.build(), []
+        args = xyf.parser().parse_args(
+            ['dev', '--persist', str(build), '--stock-os', str(self.stock_path), '--sdk', str(self.sdk)]
+        )
+        with (
+            mock.patch.object(midi_menu.sys, 'platform', 'win32'),
+            mock.patch.object(midi_menu, '_windows_backend', return_value=rt),
+            mock.patch.object(device_client, 'connect', connect),
+            mock.patch.object(device_client, 'SIM', None),
+            mock.patch.object(package_store, 'Session', return_value=dev),
+            mock.patch.object(moddev, 'ready'),
+            mock.patch.object(xyf, 'remember_dev') as remembered,
+        ):
+            self.assertEqual(xyf.dev(args, lines.append), 0, lines)
+        self.assertEqual(lines[0], midi_menu.SENT)
+        self.assertEqual(dev_persist.default(dev), dev_persist.BUILDS[0])
+        self.assertEqual(dev.data['/yaffs2/content/display/mine.svg'], b'<svg/>')
+        self.assertEqual(dev.calls[-1], P.CONTINUE)
+        dev.t.close.assert_called_once_with()
+        remembered.assert_called_once_with(build, [])
+
     def test_the_midi_port_or_its_answer_comes_late(self):
         """#357: right after xyf dev the OS's MIDI port is not up (then does not answer the greet yet): looked for
         again within --wait, no sleeps; the menu's own port coming first ends it too."""
@@ -316,10 +359,12 @@ class StockOsTest(Synthetic, unittest.TestCase):
             self.assertEqual(xyf.stock_os(args, lines.append, lambda *a, **k: (dev, 'sim', HELLO % '1.30')), 0)
         self.assertEqual(target.read_bytes(), self.stock)
         self.assertEqual(len(lines), 1)
-        self.assertRegex(
+        self.assertTrue(
+            lines[0].startswith(
+                'xyf stock-os: %s (%d bytes, SHA-256 checked, from library entry opxy-121) in '
+                % (target, len(self.stock))
+            ),
             lines[0],
-            r'^xyf stock-os: %s \(%d bytes, SHA-256 checked, from library entry opxy-121\) in '
-            % (target, len(self.stock)),
         )
         lines.clear()
         self.assertEqual(xyf.stock_os(args, lines.append, lambda *a, **k: self.fail('connected')), 0)
@@ -341,6 +386,17 @@ class StockOsTest(Synthetic, unittest.TestCase):
 
 
 class WindowsPortTest(unittest.TestCase):
+    def test_waiting_for_a_simulator_never_restarts_a_device(self):
+        with (
+            mock.patch.object(device_client, 'SIM', '127.0.0.1:7341,7342'),
+            mock.patch.object(midi_menu, '_windows_backend') as windows,
+            mock.patch.object(midi_menu, 'shared_midi') as mac,
+        ):
+            self.assertFalse(xyf.midi_request(self.fail))
+            self.assertFalse(midi_menu.request(self.fail))
+            windows.assert_not_called()
+            mac.assert_not_called()
+
     def test_reads_and_writes_through_pyserial(self):
         import serial
 

@@ -22,7 +22,7 @@ from test_sim_content_switch import Switch, content
 from test_sim_mod_job import LIB, UNAVAILABLE
 from test_xyf import assemble
 
-from xy_forever import dev_entry, sim
+from xy_forever import dev_entry, dev_persist, native_json, package_store, sim
 from xy_forever import xyf_host as host
 
 BUILD = {'op1_factory.json': b'{"catalog": "with mine"}\n', 'display/mine.svg': b'<svg id="mine"/>'}
@@ -73,11 +73,81 @@ class DevEntry(Switch, unittest.TestCase):
 
     def menu_again(self):
         """PLAY at power-on: the menu again, as for the next xyf dev."""
+        self.dev.t.close()
         self.sim.control('power play')
         self.sim.wait_listening(30.0)
         self.dev = host.Device(host.TcpPort(self.sim.address), on_log=None)
         self.assertEqual(self.dev.hello()[0], 0)
         self.sim.settle()
+
+    def wait_os(self, previous=-1):
+        def running():
+            status = self.sim.status()
+            return status['power_ons'] > previous and status['a'] == status['b'] == 'os'
+
+        self.sim.until(running, 'both processors in the OS')
+
+    @pytest.mark.gate
+    @pytest.mark.uses('sim/')
+    def test_persist_then_trial_then_plain_start_and_rollback(self):
+        saved = dev_persist.BUILDS[0]
+        lines = []
+        self.assertEqual(dev_persist.run(self.dev, self.image, BUILD, dev_entry.OPEN_XY, lines.append), 0, lines)
+        self.wait_os()
+        self.assertIn('"entry":"%s"' % saved, self.record())
+        self.assertEqual(content(self.root)[0], {**self.official[0], **BUILD})
+
+        def cold_start():
+            previous = self.sim.status()['power_ons']
+            self.sim.control('power plain')
+            self.wait_os(previous)
+            self.assertEqual(content(self.root)[0], {**self.official[0], **BUILD})
+            self.assertIn('"entry":"%s"' % saved, self.record())
+            config = (self.root / 'xy-forever/config.json').read_bytes()
+            self.assertIn(('base=%s\n' % saved).encode(), native_json.config_text(config))
+
+        cold_start()
+        self.menu_again()
+        self.assertEqual(self.default(), saved)
+        self.assertEqual(self.xyf_dev(dev_entry.entry_files(self.stock, {}))[0], 0)
+        self.wait_os()
+        self.assertEqual(content(self.root), self.official)
+        cold_start()
+        self.menu_again()
+        self.assertEqual(self.default(), saved)
+        # Select the retained stock image again by id, using the same saved-base operation.
+        with package_store.Session(self.dev, sweep=False) as session:
+            self.assertEqual(dev_persist.default(session), saved)
+        self.assertEqual(
+            dev_persist.save(self.dev, self.base, session.token, lines.append), (True, 'startup change finished')
+        )
+        self.assertEqual(self.default(), self.base)
+        self.assertEqual(content(self.root), self.official)
+        self.assertEqual((self.root / LIB / saved / 'os.ldr').read_bytes(), self.image)
+
+    @pytest.mark.gate
+    @pytest.mark.uses('sim/')
+    def test_stage_replaced_before_save_is_refused(self):
+        (slot, token), _ = dev_persist.stage(self.dev, self.image, BUILD, dev_entry.OPEN_XY)
+        (other, _), _ = dev_persist.stage(self.dev, self.stock, {}, dev_entry.CUSTOM)
+        self.assertEqual(slot, other)
+        self.assertFalse(dev_persist.save(self.dev, slot, token, lambda line: None)[0])
+        self.assertEqual(self.default(), self.base)
+        self.assertEqual(content(self.root), self.official)
+
+    @pytest.mark.gate
+    @pytest.mark.uses('sim/')
+    def test_interrupted_staging_keeps_the_selection(self):
+        from unittest import mock
+
+        saved = (self.root / 'xy-forever/state-a.json').read_bytes()
+        with mock.patch.object(package_store.Session, 'rename', side_effect=OSError('cut during staging')):
+            lines = []
+            self.assertEqual(dev_persist.run(self.dev, self.image, BUILD, dev_entry.OPEN_XY, lines.append), 1)
+        self.assertEqual((self.root / 'xy-forever/state-a.json').read_bytes(), saved)
+        self.assertEqual(self.default(), self.base)
+        self.assertEqual(content(self.root), self.official)
+        self.assertFalse((self.root / LIB / dev_persist.BUILDS[0]).exists())
 
     @pytest.mark.gate  # a simulator chain: a push, a content switch, a boot, a second push
     @pytest.mark.uses('sim/')

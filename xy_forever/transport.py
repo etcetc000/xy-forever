@@ -236,6 +236,16 @@ def sim_address(address):
 _SIM_CONTROL = {}  # (host, control port) -> [socket, lock]: one kept connection each (no TIME_WAIT per pause)
 
 
+def close_sim_control(address):
+    """Release a simulator's kept clock connection at the end of its session."""
+    host, _, control = sim_address(address)
+    entry = _SIM_CONTROL.pop((host, control), None)
+    if entry is not None:
+        with entry[1]:
+            if entry[0] is not None:
+                entry[0].close()
+
+
 def sim_pause(address, seconds):
     """A host's pause against the simulator: its device clock moves on that long (control "advance MS" on the control
     port address names, answered once it is there), in no host time. The device sees the pause as on the OP-XY
@@ -246,6 +256,8 @@ def sim_pause(address, seconds):
     entry = _SIM_CONTROL.setdefault((host, control), [None, threading.Lock()])
     line = b'advance %d\n' % max(1, round(seconds * 1000))
     with entry[1]:
+        if _SIM_CONTROL.get((host, control)) is not entry:
+            raise ConnectionAbortedError('the simulator session ended')
         for attempt in (0, 1):
             try:
                 if entry[0] is None:
@@ -257,6 +269,8 @@ def sim_pause(address, seconds):
                     if not chunk:
                         raise OSError('the simulator closed its control port')
                     reply += chunk
+                    if len(reply) > 4096:
+                        raise OSError('oversized simulator clock reply')
                 return
             except OSError as error:
                 if entry[0] is not None:
