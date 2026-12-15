@@ -7,7 +7,7 @@ Both sides must support saving a startup image. Older firmware can still use the
 xyf dev --persist ../builds/mine-001
 ```
 
-Connect only the intended OP-XY. Before uploading, `--persist` checks for other menus and running OP-XYs.
+Connect only the intended OP-XY. `--persist` checks for other units before an automatic restart and again before upload.
 Pass the whole Open-XY build folder so the catalog, display assets and presets travel with the image. The CLI
 checks the image and content against the SDK manifest and verification record, even when you point it at the
 build's `candidate/` folder. Wait for the build to finish. A standalone folder can supply its own content.

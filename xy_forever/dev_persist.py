@@ -6,11 +6,14 @@ configuration, settings or content directory. A lost connection before confirmat
 
 import ctypes
 import hashlib
+import plistlib
+import subprocess
 import sys
 import time
 from pathlib import Path
+from xml.parsers.expat import ExpatError
 
-from . import dev_entry, device_client, midi_menu, moddev, native_json, no_device, package_records, package_store
+from . import dev_entry, device_client, moddev, native_json, no_device, package_records, package_store
 from . import usb_proto as P
 from .device_client import SLOTS, current_state
 from .xyf_entry import read_files_sha256
@@ -28,8 +31,20 @@ def windows_units(ids):
     return sum(item.upper().startswith(('USB\\VID_2367&PID_0021\\', 'USB\\VID_2367&PID_8021\\')) for item in ids)
 
 
-def only_menu():
-    """After a serial HELLO, a second OP-XY in the OS may have no serial port. See docs/hardware/usb-identity.md."""
+def mac_units(data):
+    # The IOUSB plane lists physical devices, including those below hubs, without their separate interfaces.
+    pending = plistlib.loads(data)
+    count = 0
+    while pending:
+        node = pending.pop()
+        if node.get('idVendor') == 0x2367 and node.get('idProduct') in (0x0021, 0x8021):
+            count += 1
+        pending.extend(node.get('IORegistryEntryChildren', []))
+    return count
+
+
+def single_usb_unit():
+    """Another OP-XY in the OS may have no serial port. See docs/hardware/usb-identity.md."""
     no_device.refuse('OP-XY device inventory')
     if sys.platform == 'win32':
         # Config Manager's present USB devices. No MIDI backend required for manual menu access.
@@ -39,9 +54,12 @@ def only_menu():
             return False
         return windows_units(ids[:].rstrip('\0').split('\0')) == 1
     if sys.platform == 'darwin':
-        midi = midi_menu.shared_midi()
-        midi.refresh()
-        return not any(midi_menu.NAME.search(name) for src in (True, False) for name, _ in midi.endpoints(sources=src))
+        # As in scripts/usb_timeline.py, count USB devices independently of user-editable MIDI names.
+        try:
+            result = subprocess.run(['/usr/sbin/ioreg', '-p', 'IOUSB', '-l', '-a'], capture_output=True, timeout=2)
+            return result.returncode == 0 and mac_units(result.stdout) == 1
+        except (subprocess.TimeoutExpired, plistlib.InvalidFileException, ExpatError, ValueError):
+            return False
     if sys.platform.startswith('linux'):
         units = 0
         for path in Path('/sys/bus/usb/devices').iterdir():
@@ -55,7 +73,7 @@ def check_target(port):
     if device_client.SIM:
         return
     try:
-        if device_client.device_ports() == [port] and only_menu():
+        if device_client.device_ports() == [port] and single_usb_unit():
             return
     except OSError as error:
         raise dev_entry.Refused('could not check for other OP-XY devices (%s)' % error) from None

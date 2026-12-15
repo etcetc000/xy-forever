@@ -8,6 +8,7 @@ simulator: test_sim_xyf_dev.py."""
 
 import json
 import os
+import plistlib
 import shutil
 import tempfile
 import unittest
@@ -253,6 +254,21 @@ class DevTest(Synthetic, unittest.TestCase):
         self.assertEqual(code, 2)
         self.assertIn('incomplete Open-XY build', lines[0])
 
+    def test_candidate_alias_still_checks_the_sdk_records(self):
+        build = self.build()
+        alias = self.tmp / 'latest'
+        if os.name == 'nt':
+            import _winapi
+
+            _winapi.CreateJunction(str(build / 'candidate'), str(alias))
+        else:
+            alias.symlink_to(build / 'candidate', target_is_directory=True)
+        self.assertEqual(dev_entry.read_build(alias, persist=True)[0], self.image)
+        (build / 'candidate/content/op1_factory.json').write_bytes(b'{}')
+        code, lines = self.dev(alias, persist=True)
+        self.assertEqual(code, 2)
+        self.assertIn('manifest does not match', lines[0])
+
     def test_persist_refuses_ambiguous_targets_before_startup_or_any_write(self):
         build = self.build()
         for ports, alone in ((['COM1', 'COM2'], True), (['COM1'], False), (['COM2'], True), ([], True)):
@@ -261,7 +277,7 @@ class DevTest(Synthetic, unittest.TestCase):
                 self.subTest(ports=ports, alone=alone),
                 mock.patch.object(device_client, 'SIM', None),
                 mock.patch.object(device_client, 'device_ports', return_value=ports),
-                mock.patch('xy_forever.dev_persist.only_menu', return_value=alone),
+                mock.patch('xy_forever.dev_persist.single_usb_unit', return_value=alone),
                 mock.patch.object(moddev, 'ready') as ready,
             ):
                 connect = mock.Mock(return_value=(dev, 'COM1', HELLO % '1.40'))
@@ -290,6 +306,30 @@ class DevTest(Synthetic, unittest.TestCase):
         ):
             self.assertEqual(self.dev(self.build(), connect, menu, persist=True)[0], 1)
         menu.assert_not_called()
+
+    def test_persist_does_not_restart_two_units_without_serial_ports(self):
+        def connect(timeout, log, waiting):
+            self.assertFalse(waiting())
+            raise SystemExit('no reply')
+
+        menu = mock.Mock()
+        with (
+            mock.patch.object(device_client, 'SIM', None),
+            mock.patch.object(device_client, 'device_ports', return_value=[]),
+            mock.patch('xy_forever.dev_persist.single_usb_unit', return_value=False) as census,
+        ):
+            self.assertEqual(self.dev(self.build(), connect, menu, persist=True)[0], 1)
+        census.assert_called_once()
+        menu.assert_not_called()
+
+    def test_mac_counts_physical_devices_behind_a_hub_regardless_of_midi_name(self):
+        from xy_forever import dev_persist
+
+        units = [dict(idVendor=0x2367, idProduct=0x0021), dict(idVendor=0x2367, idProduct=0x1234)]
+        registry = [{'IORegistryEntryChildren': [{'IORegistryEntryChildren': units}]}]
+        self.assertEqual(dev_persist.mac_units(plistlib.dumps(registry)), 1)
+        units.append(dict(idVendor=0x2367, idProduct=0x8021, name='Custom name'))
+        self.assertEqual(dev_persist.mac_units(plistlib.dumps(registry)), 2)
 
     def test_windows_counts_devices_not_interfaces(self):
         from xy_forever import dev_persist
@@ -357,12 +397,13 @@ class DevTest(Synthetic, unittest.TestCase):
             mock.patch.object(device_client, 'connect', connect),
             mock.patch.object(device_client, 'SIM', None),
             mock.patch.object(device_client, 'device_ports', side_effect=[[], ['sim']]),
-            mock.patch('xy_forever.dev_persist.only_menu', return_value=True),
+            mock.patch('xy_forever.dev_persist.single_usb_unit', side_effect=[True, True]) as census,
             mock.patch.object(package_store, 'Session', return_value=dev),
             mock.patch.object(moddev, 'ready'),
             mock.patch.object(xyf, 'remember_dev') as remembered,
         ):
             self.assertEqual(xyf.dev(args, lines.append), 0, lines)
+        self.assertEqual(census.call_count, 2)
         self.assertEqual(lines[0], midi_menu.SENT)
         self.assertEqual(dev_persist.default(dev), dev_persist.BUILDS[0])
         self.assertEqual(dev.data['/yaffs2/content/display/mine.svg'], b'<svg/>')

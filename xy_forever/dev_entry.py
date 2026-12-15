@@ -123,7 +123,8 @@ def check_sdk_build(folder, image, content):
 
 def read_build(folder, *, persist=False, watch=False):
     """(os.ldr bytes, {path under content/: bytes}) of a build's candidate folder, or of an os.ldr file (no content)."""
-    folder = Path(folder).absolute()
+    # A shortcut such as latest -> BUILD/candidate must still find BUILD's SDK records.
+    folder = Path(folder).resolve(strict=True) if persist else Path(folder).absolute()
     if not (watch and persist) and folder.is_file():
         return folder.read_bytes(), {}
     found = candidate(folder)
