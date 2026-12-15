@@ -246,6 +246,58 @@ class DevTest(Synthetic, unittest.TestCase):
                 self.assertEqual(self.dev(path, reached, persist=True)[1], ['xyf dev: connection reached'])
         self.assertEqual(reached.call_count, 4)
 
+    def test_persist_refuses_sdk_candidate_before_either_record_is_written(self):
+        build = self.build(done=False)
+        (build / 'analysis').mkdir()
+        code, lines = self.dev(build / 'candidate', persist=True)
+        self.assertEqual(code, 2)
+        self.assertIn('incomplete Open-XY build', lines[0])
+
+    def test_persist_refuses_ambiguous_targets_before_startup_or_any_write(self):
+        build = self.build()
+        for ports, alone in ((['COM1', 'COM2'], True), (['COM1'], False), (['COM2'], True), ([], True)):
+            dev = mock.Mock()
+            with (
+                self.subTest(ports=ports, alone=alone),
+                mock.patch.object(device_client, 'SIM', None),
+                mock.patch.object(device_client, 'device_ports', return_value=ports),
+                mock.patch('xy_forever.dev_persist.only_menu', return_value=alone),
+                mock.patch.object(moddev, 'ready') as ready,
+            ):
+                connect = mock.Mock(return_value=(dev, 'COM1', HELLO % '1.40'))
+                code, lines = self.dev(build, connect, persist=True)
+                self.assertEqual(code, 2)
+                self.assertIn('connect only', lines[0])
+                ready.assert_not_called()
+                dev.call.assert_not_called()
+                dev.t.close.assert_called_once_with()
+
+    def test_sim_persist_never_looks_for_physical_targets(self):
+        from xy_forever import dev_persist
+
+        with mock.patch.object(device_client, 'SIM', '127.0.0.1:1,2'):
+            dev_persist.check_target('sim:127.0.0.1:1,2')  # no_device refuses either enumeration
+
+    def test_persist_does_not_restart_an_os_beside_a_silent_menu(self):
+        def connect(timeout, log, waiting):
+            self.assertFalse(waiting())
+            raise SystemExit('no reply')
+
+        menu = mock.Mock()
+        with (
+            mock.patch.object(device_client, 'SIM', None),
+            mock.patch.object(device_client, 'device_ports', return_value=['COM1']),
+        ):
+            self.assertEqual(self.dev(self.build(), connect, menu, persist=True)[0], 1)
+        menu.assert_not_called()
+
+    def test_windows_counts_devices_not_interfaces(self):
+        from xy_forever import dev_persist
+
+        menu = [r'USB\VID_2367&PID_0021\fake', r'USB\VID_2367&PID_0021&MI_00\fake', r'USB\VID_2367&PID_1234\fake']
+        self.assertEqual(dev_persist.windows_units(menu), 1)
+        self.assertEqual(dev_persist.windows_units([*menu, r'usb\vid_2367&pid_8021\other']), 2)
+
     def test_any_image_reaches_the_connection(self):
         def connect(timeout, log, waiting):
             waiting()
@@ -304,6 +356,8 @@ class DevTest(Synthetic, unittest.TestCase):
             mock.patch.object(midi_menu, '_windows_backend', return_value=rt),
             mock.patch.object(device_client, 'connect', connect),
             mock.patch.object(device_client, 'SIM', None),
+            mock.patch.object(device_client, 'device_ports', side_effect=[[], ['sim']]),
+            mock.patch('xy_forever.dev_persist.only_menu', return_value=True),
             mock.patch.object(package_store, 'Session', return_value=dev),
             mock.patch.object(moddev, 'ready'),
             mock.patch.object(xyf, 'remember_dev') as remembered,

@@ -4,10 +4,13 @@ The menu saves the base and installs its content through its own journal. The ho
 configuration, settings or content directory. A lost connection before confirmation is an error, even after commit.
 """
 
+import ctypes
 import hashlib
+import sys
 import time
+from pathlib import Path
 
-from . import dev_entry, moddev, native_json, package_records, package_store
+from . import dev_entry, device_client, midi_menu, moddev, native_json, no_device, package_records, package_store
 from . import usb_proto as P
 from .device_client import SLOTS, current_state
 from .xyf_entry import read_files_sha256
@@ -18,6 +21,45 @@ ROOT = package_store.ROOT
 CONFIG = ROOT + '/config.json'
 SETTINGS = ROOT + '/settings.json'
 MARK = ROOT + '/converged.json'
+
+
+def windows_units(ids):
+    # Count physical devices, not the CDC, MTP or audio interfaces (&MI_*) of a composite.
+    return sum(item.upper().startswith(('USB\\VID_2367&PID_0021\\', 'USB\\VID_2367&PID_8021\\')) for item in ids)
+
+
+def only_menu():
+    """After a serial HELLO, a second OP-XY in the OS may have no serial port. See docs/hardware/usb-identity.md."""
+    no_device.refuse('OP-XY device inventory')
+    if sys.platform == 'win32':
+        # Config Manager's present USB devices. No MIDI backend required for manual menu access.
+        ids = ctypes.create_unicode_buffer(65536)
+        flags = 0x001 | 0x100  # CM_GETIDLIST_FILTER_ENUMERATOR | CM_GETIDLIST_FILTER_PRESENT
+        if ctypes.WinDLL('cfgmgr32').CM_Get_Device_ID_ListW('USB', ids, len(ids), flags):
+            return False
+        return windows_units(ids[:].rstrip('\0').split('\0')) == 1
+    if sys.platform == 'darwin':
+        midi = midi_menu.shared_midi()
+        midi.refresh()
+        return not any(midi_menu.NAME.search(name) for src in (True, False) for name, _ in midi.endpoints(sources=src))
+    if sys.platform.startswith('linux'):
+        units = 0
+        for path in Path('/sys/bus/usb/devices').iterdir():
+            if ':' not in path.name and (path / 'idVendor').read_text().strip() == '2367':
+                units += (path / 'idProduct').read_text().strip() in ('0021', '8021')
+        return units == 1
+    return False
+
+
+def check_target(port):
+    if device_client.SIM:
+        return
+    try:
+        if device_client.device_ports() == [port] and only_menu():
+            return
+    except OSError as error:
+        raise dev_entry.Refused('could not check for other OP-XY devices (%s)' % error) from None
+    raise dev_entry.Refused('connect only the intended OP-XY before using --persist')
 
 
 def default(session):

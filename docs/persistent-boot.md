@@ -7,8 +7,11 @@ Both sides must support saving a startup image. Older firmware can still use the
 xyf dev --persist ../builds/mine-001
 ```
 
-Pass the whole Open-XY build folder so the catalog, display assets and presets travel with the image. Passing a
-single `os.ldr` means the build uses official content. The command changes **Menu at power-on** to **Play held**.
+Connect only the intended OP-XY. Before uploading, `--persist` checks for other menus and running OP-XYs.
+Pass the whole Open-XY build folder so the catalog, display assets and presets travel with the image. The CLI
+checks the image and content against the SDK manifest and verification record, even when you point it at the
+build's `candidate/` folder. Wait for the build to finish. A standalone folder can supply its own content.
+A single `os.ldr` uses official content. The command changes **Menu at power-on** to **Play held**.
 An ordinary start boots the selected image without a computer. Holding PLAY opens the menu. A deliberate
 [`xyf menu` request](operating/menu-restart.md) also opens it on supported operating systems.
 

@@ -111,7 +111,7 @@ def session(name, args, work, out=print, connect=None, menu=None):
     """Connects (when the OP-XY is not at its menu: menu(detail) -> True once it asked the OS to restart into it, else
     the power line, once), waits for the menu's storage, says [wait] when it waited, then work(dev, detail) -> the exit
     code. Every way out ends in one line."""
-    from xy_forever import dev_entry, midi_menu, moddev
+    from xy_forever import dev_entry, device_client, midi_menu, moddev
     from xy_forever.startup_ready import StartupNotReady
 
     waited, told = [], []
@@ -125,7 +125,14 @@ def session(name, args, work, out=print, connect=None, menu=None):
         if not menu:
             out(moddev.POWER)
             return True
-        if menu(detail, start + args.wait - time.monotonic() <= midi_menu.GREET_ANSWER_S + 1):
+        # A silent CDC menu and another running OS must not lead to rebooting the other OP-XY.
+        can_restart = True
+        if getattr(args, 'persist', False) and not device_client.SIM:
+            try:
+                can_restart = not device_client.device_ports()
+            except OSError:
+                can_restart = False
+        if can_restart and menu(detail, start + args.wait - time.monotonic() <= midi_menu.GREET_ANSWER_S + 1):
             out(midi_menu.SENT)
             return True
         if not told:
@@ -158,6 +165,10 @@ def session(name, args, work, out=print, connect=None, menu=None):
         return STOPPED
     detail('connected %s: %s' % (port, text))
     try:
+        if getattr(args, 'persist', False):
+            from xy_forever import dev_persist
+
+            dev_persist.check_target(port)
         moddev.ready(dev, text)
         if waited:
             out('[wait] %.2f s' % (time.monotonic() - start))

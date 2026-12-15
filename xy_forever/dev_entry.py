@@ -141,7 +141,7 @@ def read_build(folder, *, persist=False, watch=False):
         if found != folder:
             check_sdk_build(folder, image, files)
         elif found == found.parent / 'candidate' and any(
-            (found.parent / name).exists() for name in ('manifest.json', 'verification.json')
+            (found.parent / name).exists() for name in ('analysis', 'manifest.json', 'verification.json')
         ):
             check_sdk_build(found.parent, image, files)
     return image, files
