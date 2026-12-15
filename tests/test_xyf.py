@@ -254,20 +254,49 @@ class DevTest(Synthetic, unittest.TestCase):
         self.assertEqual(code, 2)
         self.assertIn('incomplete Open-XY build', lines[0])
 
-    def test_candidate_alias_still_checks_the_sdk_records(self):
-        build = self.build()
-        alias = self.tmp / 'latest'
+    @staticmethod
+    def link_folder(alias, target):
         if os.name == 'nt':
             import _winapi
 
-            _winapi.CreateJunction(str(build / 'candidate'), str(alias))
+            _winapi.CreateJunction(str(target), str(alias))
         else:
-            alias.symlink_to(build / 'candidate', target_is_directory=True)
+            alias.symlink_to(target, target_is_directory=True)
+
+    def test_candidate_alias_still_checks_the_sdk_records(self):
+        build = self.build()
+        alias = self.tmp / 'latest'
+        self.link_folder(alias, build / 'candidate')
         self.assertEqual(dev_entry.read_build(alias, persist=True)[0], self.image)
         (build / 'candidate/content/op1_factory.json').write_bytes(b'{}')
         code, lines = self.dev(alias, persist=True)
         self.assertEqual(code, 2)
         self.assertIn('manifest does not match', lines[0])
+
+    def test_candidate_link_to_plain_folder_keeps_the_supplied_build_checks(self):
+        build = self.build()
+        candidate = build / 'candidate'
+        partial = candidate.rename(self.tmp / 'partial')
+        self.link_folder(candidate, partial)
+        (partial / 'content/op1_factory.json').write_bytes(b'{}')
+        for path in (build, candidate):
+            code, lines = self.dev(path, persist=True)
+            self.assertEqual(code, 2)
+            self.assertIn('manifest does not match', lines[0])
+
+    def test_candidate_link_between_builds_checks_both_record_sets(self):
+        build = self.build()
+        other = self.build('other', content={'op1_factory.json': b'{}', 'display/mine.svg': b'<svg/>'})
+        candidate = build / 'candidate'
+        original = candidate.rename(self.tmp / 'original')
+        self.link_folder(candidate, other / 'candidate')
+        for catalog in (b'{}', (original / 'content/op1_factory.json').read_bytes()):
+            # First only the destination's records match. Then only the source's records match.
+            (other / 'candidate/content/op1_factory.json').write_bytes(catalog)
+            for path in (build, candidate):
+                code, lines = self.dev(path, persist=True)
+                self.assertEqual(code, 2)
+                self.assertIn('manifest does not match', lines[0])
 
     def test_persist_refuses_ambiguous_targets_before_startup_or_any_write(self):
         build = self.build()

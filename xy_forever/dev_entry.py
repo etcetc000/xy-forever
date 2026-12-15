@@ -123,13 +123,27 @@ def check_sdk_build(folder, image, content):
 
 def read_build(folder, *, persist=False, watch=False):
     """(os.ldr bytes, {path under content/: bytes}) of a build's candidate folder, or of an os.ldr file (no content)."""
-    # A shortcut such as latest -> BUILD/candidate must still find BUILD's SDK records.
-    folder = Path(folder).resolve(strict=True) if persist else Path(folder).absolute()
+    supplied = Path(folder).absolute()
+    folder = supplied.resolve(strict=True) if persist else supplied
     if not (watch and persist) and folder.is_file():
         return folder.read_bytes(), {}
     found = candidate(folder)
     if watch and persist and found == folder:
         raise Refused('the watched build no longer holds candidate/os.ldr')
+    builds = []
+    if persist:
+        if found != folder:
+            builds.append(folder)
+        # Both latest -> BUILD/candidate and BUILD/candidate -> elsewhere belong to BUILD.
+        # If one build links into another, the same upload must agree with both sets of records.
+        found = found.resolve(strict=True)
+        for path in (supplied, found):
+            if path == path.parent / 'candidate' and any(
+                (path.parent / name).exists() for name in ('analysis', 'manifest.json', 'verification.json')
+            ):
+                parent = path.parent.resolve(strict=True)
+                if parent not in builds:
+                    builds.append(parent)
     content = found / 'content'
     others = sorted(p.name for p in found.iterdir() if p.name not in ('os.ldr', 'content'))
     if others:
@@ -138,13 +152,8 @@ def read_build(folder, *, persist=False, watch=False):
     if content.is_dir():
         files = {p.relative_to(content).as_posix(): p.read_bytes() for p in sorted(content.rglob('*')) if p.is_file()}
     image = (found / 'os.ldr').read_bytes()
-    if persist:
-        if found != folder:
-            check_sdk_build(folder, image, files)
-        elif found == found.parent / 'candidate' and any(
-            (found.parent / name).exists() for name in ('analysis', 'manifest.json', 'verification.json')
-        ):
-            check_sdk_build(found.parent, image, files)
+    for build in builds:
+        check_sdk_build(build, image, files)
     return image, files
 
 
