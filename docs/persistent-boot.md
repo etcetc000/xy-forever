@@ -1,6 +1,6 @@
 # Keep a development build across restarts
 
-Use a CLI with `--persist` and XY Forever firmware that speaks protocol 1.40 or later in the 1.x series.
+Use a CLI with `--persist` and XY Forever firmware that speaks protocol 1.41 or later in the 1.x series.
 Both sides must support saving a startup image. Older firmware can still use the default one-time trial.
 
 ```sh

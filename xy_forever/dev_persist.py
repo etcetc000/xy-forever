@@ -18,7 +18,7 @@ from . import usb_proto as P
 from .device_client import SLOTS, current_state
 from .xyf_entry import read_files_sha256
 
-SAVE = 3  # menu.converge mode 3, protocol 1.40
+SAVE = 3  # menu.converge mode 3, protocol 1.41
 BUILDS = ('xyf-keep-a', 'xyf-keep-b', 'xyf-keep-c')
 ROOT = package_store.ROOT
 CONFIG = ROOT + '/config.json'

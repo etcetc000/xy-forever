@@ -33,7 +33,7 @@ from xy_forever import usb_proto as P
 MAJOR = 1  # every later 1.x answers what an earlier one did
 # The oldest protocol each command needs: dev, menu.converge mode 2 making the base's content set first (1.31, #284);
 # logs and stock-os, file.list (1.5) and file.read.
-NEEDS = {'dev': (1, 31), 'persist': (1, 40), 'logs': (1, 5), 'stock-os': (1, 5), 'menu': (1, 5)}
+NEEDS = {'dev': (1, 31), 'persist': (1, 41), 'logs': (1, 5), 'stock-os': (1, 5), 'menu': (1, 5)}
 SITE = 'https://xy-forever.trappar.com'
 UPDATE_FIRMWARE = 'Update XY Forever at %s (Manage > Device > Update)' % SITE  # ASCII: a Windows pipe is cp1252
 UPDATE_XYF = 'Update xyf: pip install -U xy-forever (or uvx xy-forever@latest)'
@@ -565,7 +565,7 @@ def parser():
     d.add_argument(
         '--persist',
         action='store_true',
-        help='save this build and content for normal startup, opening the menu only with PLAY held (protocol 1.40+)',
+        help='save this build and content for normal startup, opening the menu only with PLAY held (protocol 1.41+)',
     )
     d.add_argument('--watch', action='store_true', help='repeat for every new build in FOLDER, until Ctrl-C')
     d.add_argument(

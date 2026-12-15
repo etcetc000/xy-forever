@@ -2,7 +2,7 @@
 
 Boot your [Open-XY](https://github.com/etcetc000/open-xy) build, or any other full firmware image, on an OP-XY running
 [XY Forever](https://xy-forever.trappar.com), without cloning XY Forever. `xyf` checks the image for the
-library, uploads it with its content and boots it once by default. Use `xyf dev --persist BUILD` (protocol 1.40+)
+library, uploads it with its content and boots it once by default. Use `xyf dev --persist BUILD` (protocol 1.41+)
 to keep it across restarts. Hold PLAY at power-on and pick the previous build in Firmware to switch back.
 
 ## Needs
@@ -100,5 +100,5 @@ again.
 ## Compatibility
 
 `xyf --version` lists the minimum XY Forever protocol within the 1.x series. Use 1.31 or later for a one-time
-boot, 1.40 or later for `xyf dev --persist` and 1.5 or later for the other commands. The package has separate
+boot, 1.41 or later for `xyf dev --persist` and 1.5 or later for the other commands. The package has separate
 versions. Use `pip install xy-forever` for a release or `pip install --pre xy-forever` for a development build.

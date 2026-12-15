@@ -30,7 +30,7 @@ docs keep it, then prints that path: `xyf stock-os: STOCK (2373336 bytes, SHA-25
 opxy-121) in 24.00 s`. `STOCK` below is that path: on macOS `~/Library/Application Support/OPXY-SDK/private/stock-1.2.1/os.ldr`,
 on Linux the same under `~/.local/share/`, on Windows under `%LOCALAPPDATA%`. Quote it (it may hold spaces).
 
-To keep a build across restarts, use [`xyf dev --persist BUILD`](persistent-boot.md) with protocol 1.40 or newer.
+To keep a build across restarts, use [`xyf dev --persist BUILD`](persistent-boot.md) with protocol 1.41 or newer.
 
 ## Each edit
 

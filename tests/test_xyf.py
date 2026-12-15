@@ -325,7 +325,7 @@ class DevTest(Synthetic, unittest.TestCase):
                 mock.patch('xy_forever.dev_persist.single_usb_unit', return_value=alone),
                 mock.patch.object(moddev, 'ready') as ready,
             ):
-                connect = mock.Mock(return_value=(dev, 'COM1', HELLO % '1.40'))
+                connect = mock.Mock(return_value=(dev, 'COM1', HELLO % '1.41'))
                 code, lines = self.dev(build, connect, persist=True)
                 self.assertEqual(code, 2)
                 self.assertIn('connect only', lines[0])
@@ -430,7 +430,7 @@ class DevTest(Synthetic, unittest.TestCase):
             self.assertEqual(out.send_message.call_args_list, [mock.call(list(msg)) for msg in midi_menu.MESSAGES])
             inp.close_port.assert_called_once_with()
             out.close_port.assert_called_once_with()
-            return dev, 'sim', HELLO % '1.40'
+            return dev, 'sim', HELLO % '1.41'
 
         build, lines = self.build(), []
         args = xyf.parser().parse_args(
