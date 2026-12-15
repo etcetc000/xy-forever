@@ -1,7 +1,7 @@
 # Automatic restart into the XY Forever menu
 
 On macOS and Windows, `xyf menu` and `xyf dev` can ask the running OP-XY OS to restart using USB MIDI.
-The menu recognises stock OS 1.2.1 and Open-XY builds based on it. A different OS, such as 1.2.5, may
+The menu recognises OP-XY 1.2.1 and Open-XY builds based on it. A different OS, such as 1.2.5, may
 simply restart. Save your work before running either command.
 
 macOS uses CoreMIDI. On Windows, the `xy-forever` package installs `python-rtmidi` on x64 CPython 3.11 and 3.12.

@@ -51,7 +51,7 @@ last 40 lines of the OS's newest log (`--all`: every line) and says whether that
 (noted on this computer). Lines read `seconds.ms.us: I module[line]: text` (`bfm` instead of `I`: the OS's other
 processor). After `xyf menu` it ends with `[close log file]` (the OS's restart; its last seconds' lines can be
 missing); your machine's lines appear there when it calls the OS's logger. Then the XY Forever menu's log (its boot decision,
-screen, jobs, restarts). On macOS and Windows (with `python-rtmidi`), `xyf menu` and `xyf dev` can restart OS 1.2.1
+screen, jobs, restarts). On macOS and Windows (with `python-rtmidi`), `xyf menu` and `xyf dev` can restart OP-XY 1.2.1
 and Open-XY builds into the menu over USB MIDI. See [automatic restart](https://github.com/trappar/xy-forever/blob/main/docs/operating/menu-restart.md).
 
 ## For AI agents
