@@ -1,5 +1,6 @@
 """Confirmed device and web uninstall through the shipping B writer using the actual 1.2.1 image."""
 
+import json
 import os
 import shutil
 import struct
@@ -15,7 +16,7 @@ from test_sim_mod_job import UNAVAILABLE
 from test_sim_stock_writer import represented
 from test_xyf_stage2_service import stage2_file
 
-from xy_forever import native_json, sim
+from xy_forever import native_json, sim, xyf_build
 from xy_forever import usb_proto_ids as ids
 
 M1, M4, KNOB1, KNOB2 = 6, 9, 10, 11  # xyf_menu Key: m1, m4, knob 1's and knob 2's push
@@ -51,8 +52,9 @@ SOURCE_EXTRAS = {  # its seven files: an aux preset and its machines' screens
 }
 
 
-@unittest.skipIf(UNAVAILABLE, UNAVAILABLE)
-class DeviceUninstall(AdoptBase):
+class UninstallBase(AdoptBase):
+    """A simulator after the first start (official content, OS 1.2.1 in the library), the uninstall's helpers."""
+
     def setUp(self):
         super().setUp()
         official = official_env({**OFFICIAL, 'op1_factory.json': STOCK}, STOCK, STOCK_LISTS)
@@ -108,6 +110,9 @@ class DeviceUninstall(AdoptBase):
         self.wait(lambda: self.lines('menu: hold 1 of '), 'the band started')
         self.until_more(f'menu: screen {UNINSTALL_PAGE} ', lambda: self.sim.control(f'realkey {M4} 0'))
 
+
+@unittest.skipIf(UNAVAILABLE, UNAVAILABLE)
+class DeviceUninstall(UninstallBase):
     @pytest.mark.sim
     def test_web_trigger_keeps_running_after_disconnect(self):
         """Kept: disconnect after acceptance, restore the root image and finish boot cleanup without the browser, after
@@ -140,16 +145,17 @@ class DeviceUninstall(AdoptBase):
     def test_settings_confirms_then_refuses_bad_stock(self):
         # #187: About's uninstall row opens its page; only m4 held to the band's end starts the same job.
         (self.root / sim.STOCK_UPGRADE).write_bytes(b'wrong')
+        (self.root / 'xy-forever/firmware/opxy-121/os.ldr').write_bytes(b'wrong too')  # #417: no copy matches
         before = self.snapshot()
         self.assertEqual(self.dev.call(ids.UNINSTALL_START, bytes(4))[0], ids.S_BAD_REQUEST)
         self.uninstall_page()
         self.hold_m4(full=False)  # let go early: nothing
         self.sim.advance(2000)
         self.until_more('menu: screen 3 ', lambda: self.press(M1))  # m1: back, nothing started
-        self.assertFalse(self.lines('menu: Checking official OS'))
+        self.assertFalse(self.lines('menu: Checking OP-XY 1.2.1'))
         self.until_more(f'menu: screen {UNINSTALL_PAGE} ', lambda: self.press(KNOB2))
         self.hold_m4()
-        self.wait(lambda: self.job()[1].get('detail') == 'OS differs from stock 1.2.1', 'bad OS refusal')
+        self.wait(lambda: self.job()[1].get('detail') == 'OS differs from OP-XY 1.2.1', 'bad OS refusal')
         self.assertEqual(self.job()[1]['phase'], 9)
         self.assertEqual(self.snapshot(), before)
 
@@ -166,7 +172,7 @@ class DeviceUninstall(AdoptBase):
         self.quiet()
         self.uninstall_page()
         self.hold_m4()
-        self.wait(lambda: self.lines('menu: usb line: Checking official OS'), 'local stock read')
+        self.wait(lambda: self.lines('menu: usb line: Checking OP-XY 1.2.1'), 'local stock read')
         previous = self.sim.status()['stage2_opens']
         self.connect()  # first HELLO this boot, while Settings owns staging
         self.assertEqual(self.sim.status()['stage2_opens'], previous)
@@ -174,11 +180,22 @@ class DeviceUninstall(AdoptBase):
         self.assertEqual((self.root / 'os.ldr').read_bytes(), self.image)
 
     @pytest.mark.gate
+    def test_upgrade_os_missing_uses_the_library_copy(self):
+        """#417: with upgrade/firmware/blackfin/bin/os.ldr missing, the library's OS 1.2.1 (hash-checked as stock
+        1.2.1 again) is written."""
+        (self.root / sim.STOCK_UPGRADE).unlink()
+        self.start_job()
+        self.wait(lambda: not (self.root / 'xy-forever').exists(), 'stock writer and cleanup')
+        self.assertEqual((self.root / 'os.ldr').read_bytes(), self.image)
+        raw = (self.dir / 'bootpart.bin').read_bytes()
+        self.assertEqual(struct.unpack_from('<3I', raw), (3, len(self.image), zlib.crc32(self.image)))
+
+    @pytest.mark.gate
     def test_failed_checkpoint_stops_before_writing_boot(self):
         (self.root / 'os.ldr').write_bytes(b'installer')
         self.start_job()
         # past the private upload's writes (its own unmount and remount: the line comes before them), then the close
-        self.wait(lambda: self.lines('menu: usb line: Verifying restored OS file'), 'the private upload')
+        self.wait(lambda: self.lines('menu: usb line: Verifying OP-XY 1.2.1'), 'the private upload')
         self.sim.set('fail_unmount', 1)
         self.wait(lambda: self.job()[1]['phase'] == 9, 'failed filesystem close')
         self.assertEqual(self.job()[1]['detail'], 'Storage close failed')
@@ -245,3 +262,50 @@ class DeviceUninstall(AdoptBase):
                 self.assertEqual((self.root / 'os.ldr').read_bytes(), self.image if at >= publish else manager)
                 for path, expected in KEPT.items():
                     self.assertEqual((self.root / 'content' / path).read_bytes(), expected)
+
+
+@unittest.skipIf(UNAVAILABLE, UNAVAILABLE)
+class UninstallRehearsal(UninstallBase):
+    """#417: the rehearsal build (xyf-uninstall-rehearsal) runs the uninstall but the stock boot write, then the first
+    start: no hands, nothing in the boot partition."""
+
+    @classmethod
+    def setUpClass(cls):
+        super().setUpClass()
+        cls.binary = sim.build(mode=xyf_build.REHEARSAL_MODE)
+
+    @pytest.mark.gate
+    def test_menu_rehearsal_skips_the_boot_write_and_ends_in_the_first_start(self):
+        entry = self.entry()
+        (self.root / 'os.ldr').write_bytes(b'installer')
+        self.uninstall_page()
+        self.hold_m4()  # from the menu: the USB start is the same job
+        self.wait(lambda: self.lines('uninstall: rehearsal: the stock boot write skipped'), 'the write skipped')
+        self.wait(lambda: len(self.lines('setup: ended')) == 2, 'the first start again')
+        media = self.dir / 'bootpart.bin'  # the boot partition never written (the uninstall writes stock 1.2.1 there)
+        self.assertFalse(media.exists() and any(media.read_bytes()))
+        self.assertEqual((self.root / 'os.ldr').read_bytes(), self.image)  # the uninstall's root OS
+        self.assertFalse(self.in_os())
+        self.connect()
+        self.wait(lambda: self.settled() == 'opxy-121', 'OS 1.2.1 the default')
+        self.assertEqual(self.entry(), entry)  # the first start put the library's OS 1.2.1 back as it was
+        log = (self.root / 'xy-forever/log/menu.txt').read_text()  # the rehearsal's boot carried into the new tree
+        self.assertIn(' uninstall: rehearsal: | the stock boot write skipped\n', log)
+
+    @pytest.mark.gate
+    def test_host_loop_rehearses_checks_and_puts_settings_back(self):
+        """scripts/uninstall_rehearsal.py over USB: the uninstall, the first start, its checks; settings.json back."""
+        import uninstall_rehearsal
+
+        settings = self.root / 'xy-forever/settings.json'
+        settings.write_bytes(native_json.record('xy-forever.settings', {'confirm': False, 'saver': '5'}))
+        kept = settings.read_bytes()
+        self.dev.t.close()
+        self.dev = None
+        out = self.dir / 'loops.json'
+        with patch.object(uninstall_rehearsal.device_client, 'SIM', None):
+            code = uninstall_rehearsal.main(['--sim', self.sim.address, '--json', str(out)])
+        self.assertEqual(code, 0, out.read_text() if out.exists() else '')
+        (row,) = json.loads(out.read_text())['loops']
+        self.assertEqual(row['stages'][-1][1], 'Restarting into OP-XY 1.2.1')
+        self.assertEqual(settings.read_bytes(), kept)

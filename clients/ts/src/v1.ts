@@ -749,10 +749,11 @@ export const COMMANDS: Readonly<Record<CommandName, Command>> = {
     switch: "XYF_USB_FILE_WRITE", switchOptional: false, timeoutMs: 120000, destructive: true,
     errors: ["state", "crc", "sha", "link", "storage", "not_found"],
     request: { size: [0, 0], ignored: true, fields: [] },
-    reply: { size: [12, 12], onError: "full", extensible: true, fields: [
+    reply: { size: [12, 44], onError: "full", extensible: true, fields: [
       { name: "written", type: "u32", bytes: 4, optional: false, encoding: null, maxBytes: null, range: null },
       { name: "readback_crc", type: "u32", bytes: 4, optional: false, encoding: null, maxBytes: null, range: null },
       { name: "error", type: "u32", bytes: 4, optional: false, encoding: null, maxBytes: null, range: null },
+      { name: "readback_sha256", type: "bytes", bytes: 32, optional: true, encoding: null, maxBytes: null, range: null },
     ] },
   },
   "file.hash": {
@@ -1450,7 +1451,7 @@ export function decodeFileWriteDataReply(payload: Uint8Array): FileWriteDataRepl
 
 // ---- 0x1c file.write_end: check the streamed file and rename it onto its target ----
 export type FileWriteEndRequest = Record<string, never>;
-export type FileWriteEndReplyFields = { written: number; readback_crc: number; error: number };
+export type FileWriteEndReplyFields = { written: number; readback_crc: number; error: number; readback_sha256: Uint8Array };
 export type FileWriteEndReply = Reply<FileWriteEndReplyFields, FileWriteEndReplyFields>;
 export function encodeFileWriteEndRequest(): Uint8Array {
   return new Uint8Array(0);

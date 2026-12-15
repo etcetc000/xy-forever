@@ -414,14 +414,14 @@ test('uninstalls to a verified stock partition, then installs again from the sam
     // The fake MTP endpoint has no stock-OS grant. Wait for the device job before confirming the screen.
     const failure = page.locator('[data-testid=notice][data-type=error]');
     await Promise.race([
-      press(page, 'Stock OS is running'),
+      press(page, 'Its OS is running'),
       failure.waitFor().then(async () => {
         throw new Error(`uninstall failed: ${await failure.textContent()}`);
       }),
     ]);
     await page.waitForURL((url) => url.pathname === '/install/');
     expect(starts()).toBe(1);
-    expect(await page.getByTestId('stock-restored').textContent()).toContain('running stock OS 1.2.1');
+    expect(await page.getByTestId('stock-restored').textContent()).toContain('running OP-XY 1.2.1');
     expect(readdirSync(sim.root).sort()).toEqual([
       'bootloader.dev',
       'content',
@@ -617,7 +617,7 @@ test('the device refuses a missing stock os.ldr with no other OS kept: the page 
   const refusal = page.locator('[data-problem=reinstall]');
   await untilPage(page, 'the refusal on the page', async () => (await refusal.count()) > 0);
   await stepIs(page, 3, 'bad');
-  expect(await refusal.textContent()).toContain('No OS found: put OS 1.2.1 in upgrade/, then start again.');
+  expect(await refusal.textContent()).toContain('No OS found: put OP-XY 1.2.1 in upgrade/, then start again.');
   expect(await refusal.getByRole('link', { name: /Download official OS 1\.2\.1/ }).isVisible()).toBe(true);
   expect(new URL(page.url()).pathname).toBe('/install/');
   await page.close();

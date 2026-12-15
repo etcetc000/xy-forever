@@ -26,7 +26,8 @@ screen, then boots; the content-state rule still rejects an unusable default.
 A missing or changed source, including a file that disappears during replay, leaves the journal and
 shows `Source missing. PLAY on the first row undoes: <previous>`. PLAY on the menu's first row then
 makes that previous entry the default (`content_undo`), as `library.set_default` of it does; the undo direction is published before its first
-content change. A cut during replay or undo replays that direction again. Unrelated defaults cannot
+content change. A cut during replay or undo replays that direction again. A boot once's journal (#204) has
+`default` false: it never writes the default, and one left at a later start (#406) replays back to `previous` and ends. Unrelated defaults cannot
 replace unresolved intent. Neither `job.cancel` nor a new repair command is used for content jobs.
 
 The journal remains through default commit and is removed only after success (`job.json.old`, `.part`,
@@ -51,7 +52,15 @@ The converge sequence's check (`xyf_mods_save.ipp` `adopt`; at the first start's
 A doubts for a missing default, or PLAY at power-on with no record and no default) then runs the adoption, a job of B's menu loop
 (`usb_service_adopt.ipp`, job kind 3: `job.status`, `busy` for file commands, no cancel). It reads the stock
 updater's own `/yaffs2/upgrade/firmware/blackfin/bin/os.ldr` (never changed) and hashes it first: only the exact
-stock 1.2.1 image (the size and SHA-256 `boot.uninstall` admits) goes on; a missing or other file ends it with
+stock 1.2.1 image (the size and SHA-256 `boot.uninstall` admits) goes on. #417: when that file is missing or other, the
+root `os.ldr` and then `previous-os.ldr` are checked the same way, and the first that matches is copied. The previous
+entry takes `previous-os.ldr`, else the root `os.ldr` itself (as an uninstall rehearsal leaves it), whichever is another
+OS (not stock 1.2.1, not an XY Forever), moved in; with none and no OS 1.2.1 entry, upgrade/'s other `os.ldr` (copied);
+a stock `previous-os.ldr` the OS 1.2.1 entry holds is removed. An upgrade/ `os.ldr` that is neither stock 1.2.1 nor the
+previous entry's image is copied in as entry `upgrade` (kind custom, never the default). upgrade/'s image is named from
+its `os.version` ("OP-XY 1.2.5"), else "Official firmware". The uninstall restores stock 1.2.1 from upgrade/'s copy or
+the library's `opxy-121/os.ldr`, else the `previous` entry (its image as its manifest's SHA-256, with its content), else
+the `upgrade` entry (the content as it is), and says which ("Restoring Open-XY 0.0.8"); with none it stops. No match ends the adoption with
 nothing written (#407: no OS 1.2.1 entry; the setup goes on to the previous OS, [content-set.md](content-set.md#what-the-first-start-keeps-407),
 and the menu says "No OS 1.2.1 in upgrade/." or "upgrade/'s OS is not OS 1.2.1: no OS 1.2.1 entry."). In A's write window it sweeps `tmp/adopt-opxy-121/`, copies
 `os.ldr` there and reads it back (SHA-256), writes `manifest.json` and `files.sha256` (as `uv run xyf-host library-add`

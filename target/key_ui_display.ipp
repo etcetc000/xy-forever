@@ -12,7 +12,7 @@ const char* volatile service_foot __attribute__((section(".data"))) = "connected
 // and why the menu did not run (0: it did).
 const char* volatile starting_why __attribute__((section(".data"))) = 0;
 uint32_t boot_entry __attribute__((section(".data"))) = ~0u;
-char starting_what[64] __attribute__((section(".data"))) = "the op-xy";
+char starting_what[64] __attribute__((section(".data"))) = "the OP-XY";
 void starting_name() {
     const xyf::catalog::Catalog* c = xy_forever::xyf_boot::catalog();
     const uint32_t i = boot_entry != ~0u ? boot_entry : c ? c->default_index : ~0u;
@@ -78,6 +78,25 @@ void log_shown(const char* line) {
     (void)line;
 #endif
 }
+#if defined(XYF_SETTINGS) && defined(XYF_SETTING_OPTIONS) && defined(XYF_MODS_PAGE)
+// #418: the uninstall's progress screen (xyf_mods_view.hpp uninstall_progress), in the plans' layout.
+xyf::mods::Progress uninstall_run __attribute__((section(".data"))) = {};
+bool uninstall_runs() {
+    uint32_t part, parts, done, total, unit;
+    return xy_forever::usb_service::uninstall_progress(part, parts, done, total, unit) != 0;
+}
+bool draw_uninstall(uint16_t* fb, const char* line, const xyf::ui::Chrome& chrome) {
+    uint32_t part = 0, parts = 1, done = 0, total = 0, unit = 0;
+    const uint32_t step = xy_forever::usb_service::uninstall_progress(part, parts, done, total, unit);
+    if (!step) return false;
+    xyf::mods::uninstall_progress(uninstall_run, line, step, xy_forever::usb_service::uninstall_steps, part, parts,
+                                  done, total, unit, xyf::clock::ms());
+    xyf::mods::draw_progress(fb, uninstall_run, &chrome, mods_frame);
+    return true;
+}
+#elif defined(XYF_MODS_PAGE)
+bool uninstall_runs() { return false; }
+#endif
 void draw_screen(uint16_t* fb) {
     using namespace xyf::ui;
 #if defined(XYF_ONE_SESSION)
@@ -115,13 +134,17 @@ void draw_screen(uint16_t* fb) {
 #if defined(XYF_SETTINGS)
     } else if (asked) { // #65: Ask before USB control; #187: the question band, m1 no, m4 yes
         log_shown("USB control: allow this computer? (asked)");
-        draw_ask(fb, "ALLOW THIS COMPUTER?", "it can then control your op-xy until you unplug it or restart.",
-                 "settings > usb > ask before control turns this question off.", "don't allow", "allow");
+        namespace st = xyf::settings;
+        draw_ask(fb, st::ask_title, st::ask_line, "", st::ask_no, st::ask_yes);
     } else if (const char* message = xy_forever::usb_service::uninstall_message()) { // #318: its step, or its end
         log_shown(message);
 #if defined(XYF_SETTING_OPTIONS)
-        const char* const lines[1] = {message};
-        draw_lines(fb, "uninstall", lines, 1, "", &chrome);
+        const Chrome quiet = {chrome.version, chrome.usb, 0, chrome.mtp, chrome.image}; // #418: its line once
+#if defined(XYF_MODS_PAGE)
+        if (draw_uninstall(fb, message, quiet)) return;
+#endif
+        const char* const lines[1] = {message}; // its end: m1 (PLAY, STOP) back
+        draw_lines(fb, "uninstall failed", lines, 1, "", &quiet, "back");
 #else
         const Message progress = {"Uninstall XY Forever", {message}, 1, "", &chrome};
         draw_message(fb, progress);

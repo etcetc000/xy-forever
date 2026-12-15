@@ -16,12 +16,16 @@ int width(const char* s, Face face);
 // s with its baseline at y from x, in fg over bg (the pixels under the text must be bg: the edges blend into it).
 // max > 0: cut to fit max px, with an ellipsis. Returns the end x.
 int draw(uint16_t* fb, int x, int y, const char* s, Face face, gfx::Color fg, gfx::Color bg, int max = 0);
+#if !defined(__bfin__)
+extern uint32_t cuts; // #418 (host only): the texts draw() cut to fit, for the previews' fit check
+#endif
 }
 // The prototype's colours (RGB565).
 namespace tone {
 static const gfx::Color fg = 0xf79e, dim = 0x8c51, label = 0x7bef, ro = 0xad55, accent = 0xfcc3, outline = 0xdedb,
                         dark = 0x39c7, mid = 0x5aec, light = 0xef5d, divider = 0x39e8, rail = 0x39c7, track = 0x2945,
-                        band = 0x2104, band_fill = 0x4a49;
+                        band = 0x2104, band_fill = 0x4a49,
+                        dim_accent = 0x7a61; // #418: the blinking dot's other phase (accent at half)
 }
 // A cell: a row's name in a list column, or its value in a value column.
 enum CellFlag : uint32_t {
@@ -71,21 +75,25 @@ void draw_hold(uint16_t* fb, const char* title, const char* sub, const char* lab
 void draw_ask(uint16_t* fb, const char* title, const char* sub, const char* sub2, const char* no, const char* yes);
 // #187: a message in the frame (the USB service's lines; a fault: "can't start", "crashed"): the title (its first letter
 // lowercased), up to 7 lines one a row, empty ones skipped (a long one in the small face, cut to fit), the foot in grey at the bottom.
+// back: m1's label (0: none).
 void draw_lines(uint16_t* fb, const char* title, const char* const* lines, uint32_t count, const char* foot,
-                const Chrome* chrome);
+                const Chrome* chrome, const char* back = 0);
 // #387: B's crash screen: the title, then the cause and the fault address in the largest type (`cause`, `at`; `name`
 // under the cause in the body face), `count` (at most 4) lines in the body face, the foot in grey at the bottom.
 void draw_crash(uint16_t* fb, const char* title, const char* cause, const char* name, const char* at,
                 const char* const* lines, uint32_t count, const char* foot, const Chrome* chrome);
 // #187: the screen B leaves for the OS: the logo, "starting <what>" centred under it, a grey line under that (why).
 void draw_starting(uint16_t* fb, const char* what, const char* why);
-// #187: what keeps moving while the menu waits. The prototype's bar: w x h, filled px from the left in fg, the rest a
-// dark track, diagonal stripes over both, moved right by offset px (#416: the caller's motion, a pixel at a time). The
-// spinner (phase: one step a frame): eight dots on a ring of radius 8 around (cx, cy), the lit one going round
-// clockwise; it clears its 21 x 21 box first.
-void stripes(uint16_t* fb, int x, int y, int w, int h, int filled, uint32_t offset);
-void spinner(uint16_t* fb, int cx, int cy, uint32_t phase);
+// #418: the Dots design's dot, 6 x 6 px with its corners cut, top left at x, y: the progress screen's grid, and what
+// blinks while the menu waits (tone::accent and tone::dim_accent, about every 0.5 s).
+static const int dot_px = 6;
+void dot(uint16_t* fb, int x, int y, gfx::Color c);
 // s into out (bytes) with its first letter lowercased (not "OS ...": a capital after it), the redesign's text.
 const char* lower_first(char* out, uint32_t bytes, const char* s);
+// #418: a message as the screen shows it (one case rule): s into out (bytes, cut) with its first word lowercased when
+// it is a plain capitalised word ("Failed:", "Settings"; not "OS", "Open-XY", "USB:"), and without its trailing
+// periods ("." and "..."). The frame's bottom line and foot, the message lines, the bands' lines and the starting
+// screen's line go through it.
+const char* plain(char* out, uint32_t bytes, const char* s);
 }}
 #endif

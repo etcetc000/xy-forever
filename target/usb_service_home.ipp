@@ -60,7 +60,7 @@ const char* host_activity() {
 #if defined(XYF_CONTENT_SWITCH)
     if (const char* message = uninstall_message()) return message;
 #endif
-    if (result.reply_out_ms) return "USB: replies are not getting out. Reconnect the cable."; // #314: never silent
+    if (result.reply_out_ms) return "USB: replies are not getting out: reconnect the cable."; // #314: never silent
 #if defined(XYF_MTP_USB)
     // #144: "transfer" also between a batch's operations (mtp_traffic): not two redraws per small file.
     if (mtp_seen()) return mtp_busy() || mtp_traffic() ? "MTP: transfer" : "MTP: active";   // redraws the MTP mark
@@ -242,7 +242,7 @@ uint32_t home_pump() {
         job_pump(); // a slice of the mod job
         XYF_LAP(lap_job);
 #if defined(XYF_CONTENT_SWITCH)
-        if (uninstall_turn()) home_reboot(reboot_os);
+        if (uninstall_turn()) home_reboot(uninstall_restart);
         XYF_LAP(lap_uninstall);
 #endif
         boot_sweep_turn(); // #3: leftover tmp/job-* folders, a step per pass

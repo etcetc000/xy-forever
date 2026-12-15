@@ -73,7 +73,7 @@ class PacksAtBoot(I.PackSetup):
         # on: saved by its .tfw name; nothing imported yet
         self.save('enable', 'test.tfw', ('test.tfw', None))
         self.assertFalse(self.retained.exists() or self.live.exists())
-        self.assertEqual(self.boot(), [(1, 2, 'Importing test.tfw'), (2, 2, 'Saving settings')])
+        self.assertEqual(self.boot(), [(1, 2, 'Importing a content pack'), (2, 2, 'Saving settings')])
         self.assertEqual(sorted(p.name for p in self.live.iterdir()), ['manifest.json', 'samples'])
         self.assertFalse((self.inbox / 'test.tfw').exists())
         self.assertTrue((self.inbox / 'opxy_firmware_9_9_9.tfw').exists())  # never a pack
@@ -83,8 +83,8 @@ class PacksAtBoot(I.PackSetup):
         self.assertEqual(self.saved(), ('fixture', None))  # one identity: the folder from now on
         self.assertEqual(self.listed('fixture')[0]['state'], 'active')
         lines = self.plan_lines()
-        self.assertIn('plan: step | 1/2 | Importing test.tfw', lines)
-        self.assertIn('plan: done | Importing test.tfw | 2', lines)  # #413: the members it extracted
+        self.assertIn('plan: step | 1/2 | Importing a content pack', lines)
+        self.assertIn('plan: done | Importing a content pack | 2', lines)  # #413: the members it extracted
         # off: unlinked at the next boot, its files kept
         self.save('disable', 'fixture', ('', None))
         self.assertEqual(self.boot(), [(1, 1, 'Turning off fixture')])
@@ -363,7 +363,7 @@ class PacksAtBoot(I.PackSetup):
         page([listed % 11, 'pack page: 1 rows, %s free, the list' % size(on_after)])
         press(M4)
         saved(('test.tfw', 'test.tfw'))
-        self.assertEqual(self.boot(), [(1, 2, 'Removing test.tfw'), (2, 2, 'Saving settings')])
+        self.assertEqual(self.boot(), [(1, 2, 'Removing Fixture Pack'), (2, 2, 'Saving settings')])
         self.assertFalse((self.inbox / 'test.tfw').exists())
         self.assertEqual(self.saved(), ('', None))
 
@@ -373,7 +373,7 @@ class PacksAtBoot(I.PackSetup):
         once, on the other base and back. #413: the packs are one choice for every base: turned off on the other base,
         it stays off back on the first (no base turns it on again)."""
         self.save('enable', 'test.tfw', ('test.tfw', None))
-        self.assertEqual(self.boot(), [(1, 2, 'Importing test.tfw'), (2, 2, 'Saving settings')])
+        self.assertEqual(self.boot(), [(1, 2, 'Importing a content pack'), (2, 2, 'Saving settings')])
 
         def installed():
             self.assertTrue((self.live / 'manifest.json').exists() and (self.records / 'xyf-pack.json').exists())
@@ -445,7 +445,7 @@ class PacksAtBoot(I.PackSetup):
         theirs.parent.mkdir(parents=True)
         theirs.write_bytes(b'theirs')
         self.save('enable', 'test.tfw', ('fixture,test.tfw', None))  # the first save: the packs on stay on
-        self.assertEqual(self.boot(), [(1, 2, 'Importing test.tfw'), (2, 2, 'Saving settings')])
+        self.assertEqual(self.boot(), [(1, 2, 'Importing a content pack'), (2, 2, 'Saving settings')])
         self.assertFalse((self.inbox / 'test.tfw').exists())
         self.assertEqual(
             [p.relative_to(self.live).as_posix() for p in self.live.rglob('*')], ['samples', 'samples/theirs.wav']
@@ -465,9 +465,10 @@ class PacksAtBoot(I.PackSetup):
         without our records (theirs), then three .tfw copied into the inbox (both packs again, and a new one) and the
         Content page opened. One pack is one row, by its folder: the two .tfw of packs already here have none and go
         from the inbox without a plan step; nothing is imported twice. After turning the pack off and two boots, the
-        second boot plans nothing, each pack is still one row, and no .tfw is read again (inbox-packs.json)."""
+        second boot plans nothing, each pack is still one row, and no .tfw is read again (inbox-packs.json). #418: the
+        new one turned on, its import step has its pack's name."""
         self.save('enable', 'test.tfw', ('test.tfw', None))
-        self.assertEqual(self.boot(), [(1, 2, 'Importing test.tfw'), (2, 2, 'Saving settings')])  # fixture: on
+        self.assertEqual(self.boot(), [(1, 2, 'Importing a content pack'), (2, 2, 'Saving settings')])  # fixture: on
         theirs = self.root / 'content/dlc/theirs'
         (theirs / 'samples').mkdir(parents=True)
         (theirs / 'manifest.json').write_bytes(b'{"folder":"theirs","name":"Theirs"}')
@@ -532,6 +533,59 @@ class PacksAtBoot(I.PackSetup):
             self.assertEqual(self.dev.call(ids.KEY, struct.pack('<II', k, 1))[0], ids.S_OK)
             self.assertEqual(self.dev.call(ids.KEY, struct.pack('<II', k, 0))[0], ids.S_OK)
         rows_are(['Other', 'Theirs', 'fixture'])
+        # #418: turned on, its import step is named as the page names it (its kept facts), not by its file
+        self.assertEqual(self.change('enable', 'new.tfw'), ids.S_OK)
+        deadline = time.monotonic() + bounds.WAIT_S
+        while 'new.tfw' not in (self.saved()[0] or ''):
+            self.assertLess(time.monotonic(), deadline, self.saved())
+            self.sim.advance(100)
+        self.assertEqual(self.boot(shown=False)[0], (1, 2, 'Importing Other'))
+
+    def test_boot_right_after_a_toggle_waits_for_its_save_then_boots(self):
+        """#418: a pack turned on on the Content page, then m4 on home while its save is still written (the config
+        job, at the quiet moment after the toggle): the boot is taken, never "Busy"; the save ends, then the plan
+        imports the pack and boots, with no other key."""
+
+        def log():
+            return self.sim.log.read_text(errors='replace').splitlines()
+
+        def press(k):
+            for pressed in (1, 0):
+                self.assertEqual(self.dev.call(ids.KEY, struct.pack('<II', k, pressed))[0], ids.S_OK)
+
+        for k in row(1):  # home's Content row: the page, its .tfw row read
+            press(k)
+        deadline = time.monotonic() + bounds.WAIT_S
+        while not any('] pack row: ' in line for line in log()):
+            self.assertLess(time.monotonic(), deadline, 'the Content page')
+            self.sim.advance(100)
+        press(CLICK2)  # on: saved at the quiet moment
+        press(M1)  # home
+        self.sim.set('a_slow_ms', 150)  # the save's write takes a while
+
+        def writing():
+            jobs = [x.split(' | ') for x in menu_log.live(self.dev)[3] if ' job | ' in x]
+            started = [j[1] for j in jobs if j[2:4] == ['record write', '/yaffs2/xy-forever/config.json']]
+            return started and not any(j[1] == started[-1] and j[2] == 'done' for j in jobs)
+
+        deadline = time.monotonic() + bounds.WAIT_S
+        while not writing():
+            self.assertLess(time.monotonic(), deadline, menu_log.live(self.dev)[3][-8:])
+            self.sim.advance(20)
+        press(M4)  # boot
+        self.sim.set('a_slow_ms', 0)
+        deadline = time.monotonic() + bounds.WAIT_S
+        while set(map(self.sim.status().get, 'ab')) != {'os'}:
+            self.assertFalse([line for line in log() if 'Busy' in line])
+            self.assertLess(time.monotonic(), deadline, menu_log.live(self.dev)[3][-8:])
+            self.sim.advance(50)
+        self.assertFalse([line for line in log() if 'Busy' in line])
+        self.sim.control('power play')
+        self.sim.wait_listening(30.0)
+        self.dev = self.connect()
+        self.assertEqual(
+            self.plan_lines()[:2], ['plan: steps | 2 | opxy-121', 'plan: step | 1/2 | Importing a content pack']
+        )
 
     def test_a_delete_mark_goes_with_its_file_or_a_new_copy(self):
         """A delete mark stays while PLAY boots without the plan. It goes when its .tfw is gone (the next reading of

@@ -318,6 +318,10 @@ uint32_t page_serving();
 volatile uint32_t& page_mount();
 bool page_busy();
 bool page_claim();
+// #418: page_busy only for work that ends by itself, which a boot can wait for: a record write (the config job: a
+// setting or a pack saved at its quiet moment) or a write window closing. A build, a content switch, an adoption, an
+// import, a host's transfer: not.
+bool page_finishing();
 // One turn of scratch for the Mods metadata reader, after page_busy() clears.
 void* mods_metadata_work();
 static const uint32_t mods_metadata_bytes = 0x10000u;
@@ -378,13 +382,19 @@ bool content_unfinished();
 // put back or as found), content-state.json installed for it; xy-forever/found.json (whether the set differs from official).
 // adopt_uninstall_tidy: Open-XY's leftovers removed before an uninstall (#334): always recheck, refuse incomplete or
 // managed content; writes no note.
+// #417, mode adopt_upgrade: library entry id ("upgrade") from upgrade/'s os.ldr when it is not stock 1.2.1 (copied, upgrade/
+// left as it is): "OP-XY <version>" from upgrade/'s os.version, else "Official firmware"; no content set (as any base but
+// OS 1.2.1); never the default. error 4: no such file, 9: stock 1.2.1 or an XY Forever image (no entry), else as the
+// adoption's.
 enum AdoptMode : uint32_t {
     adopt_default = 0,
     adopt_copy = 1,
     adopt_content = 2,
     adopt_previous = 3,
     adopt_uninstall_tidy = 4,
-    adopt_found = 5
+    adopt_found = 5,
+    adopt_upgrade = 6,
+    adopt_check = 7 // #417: the uninstall's OS, checked as the uninstall checks it; nothing written (uninstall_check)
 };
 uint32_t adopt_start(const char* id, uint32_t mode);
 // #291: STOP while adopt_content reads the content (nothing written yet): it ends now, error 19 (status s_cancelled);
@@ -422,6 +432,13 @@ struct PackJobView {
     uint32_t state, id, error, status, done, total, members; // members: an import's, extracted this run
     const char* folder;
 };
+// #418: pack p's name as the Content page shows it into out (room bytes): an imported pack's manifest name, a .tfw's
+// from its kept peek (inbox-packs.json). False: not known (out "").
+bool pack_title(const xyf::packs::Pack& p, char* out, uint32_t room);
+// #418: a .tfw pack's size in bytes (its import's expected time), 0 when not known (or not a .tfw).
+uint32_t pack_bytes(const xyf::packs::Pack& p);
+// #418: an imported pack's files (its record's "files": deleting it or turning it on or off), 0 when not known.
+uint32_t pack_files(const xyf::packs::Pack& p);
 uint32_t pack_scan(xyf::packs::Actual& a);
 uint32_t pack_scan_now(xyf::packs::Actual& a);
 uint32_t pack_job_start(uint32_t op, const xyf::packs::Pack& p, uint32_t link);
@@ -465,8 +482,20 @@ const char* settings_set(uint32_t row, uint32_t value);
 // job runs or its end shows, uninstall_key takes every key (m1, PLAY or STOP dismisses the end) and uninstall_message is the
 // line on screen (0: none).
 const char* menu_uninstall();
+// #417: what the Uninstall page says it restores, checked as the uninstall checks it (an adopt_check job, nothing
+// written), each menu pass with shown: the page is open (the check starts once a visit, when no other job runs; it
+// ends when the page closes). xyf::menu::State::uninstall_os's values: 0 not known, 1 checking, 2 stock OS 1.2.1,
+// 3 the previous entry, 4 none, 5 the upgrade entry.
+uint32_t uninstall_check(bool shown);
 bool uninstall_key(uint32_t key, bool pressed);
 const char* uninstall_message();
+// #418: the uninstall's progress screen while it runs (its end: uninstall_message alone): its step of uninstall_steps
+// (checking the official OS, restoring official content, restoring the root OS file, writing the boot partition,
+// removing XY Forever's files; 0: none runs), the step's part (part of parts done before the current one) and its
+// count, done of total (0: not known yet) in unit: 2 bytes (the OS file the part reads or writes, the content checked),
+// 1 files (the content restored, XY Forever's files removed), 0 none (a moment between: the bar holds).
+static const uint32_t uninstall_steps = 5;
+uint32_t uninstall_progress(uint32_t& part, uint32_t& parts, uint32_t& done, uint32_t& total, uint32_t& unit);
 bool settings_view(xyf::menu::State& state, const char*& line);
 // #289: the setup ended (xyf_mods_io setup_ended): its record "done" (setup_store) once no job runs. Until then the menu
 // opens at every start and the setup runs again. #407: no question: power-on stays as settings.json says (absent:

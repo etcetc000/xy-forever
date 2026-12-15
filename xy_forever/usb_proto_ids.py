@@ -291,8 +291,8 @@ COMMANDS = {
         destructive=True, timeout_ms=120000, errors=('state', 'crc', 'sha', 'link', 'storage', 'not_found'),
         request_size=(0, 0), request_ignored=True,
         request=(),
-        reply_size=(12, 12), reply_on_error='full', reply_extensible=True,
-        reply=(('written', 'u32', 4, False, None), ('readback_crc', 'u32', 4, False, None), ('error', 'u32', 4, False, None)),
+        reply_size=(12, 44), reply_on_error='full', reply_extensible=True,
+        reply=(('written', 'u32', 4, False, None), ('readback_crc', 'u32', 4, False, None), ('error', 'u32', 4, False, None), ('readback_sha256', 'bytes', 32, True, None)),
         versions={}),
     0x1d: dict(
         name='file.hash', symbol='hash_file', cls='product', test_only=False, switch='XYF_USB_FILE_WRITE',

@@ -2,14 +2,18 @@
 #include "ui_gfx.hpp"
 #include "ui_frame.hpp"
 #include "ui_pages.hpp"
+#include "xyf_step_times.hpp"
 namespace xyf { namespace mods {
 namespace {
 using namespace gfx;
-// The progress screen (#187: the prototype's applying screen): the caption (the sequence, its step n of N), the
-// spinner, the label (what runs), the detail (how far it is in that: its phase, its percent and count), the striped bar,
-// the 16 segments of the whole plan (the step keys' look), the bottom line, the activity, m1 "stop".
-const int left = 8, bar_y = 110, bar_w = 464, bar_h = 8, seg_y = 132, spin_x = 464, spin_y = 54;
-
+// The progress screen (#418, the "E · Dots" design: one layout for every plan, the uninstall's too): the frame's
+// header (what runs; "step n of N" right when the plan has more than one step), a grid of dots for the whole plan
+// (plan_bar: the dots before its position lit, the one at it orange and blinking, so a frozen screen shows), under it
+// at the right the step's count ("120 of 400", "1.4 of 2.7 MiB"; "0 of ..." until its total is known), at the left
+// the bottom line (a note: "stopping", else the USB activity), m1 "stop", the USB marks at the bottom right (where
+// m4's label would be).
+const int dots_x = 23, dots_y = 44, dot_pitch = 11, dots_across = 40, dots = 400, count_y = 180, line_x = 23,
+          right_x = 458, marks_y = 199;
 void put(char*& at, const char* end, const char* s) {
     while (*s && at < end) *at++ = *s++;
 }
@@ -27,114 +31,183 @@ void put_grouped(char*& at, const char* end, uint32_t v) {
         *at++ = d[i];
     }
 }
+// #418: bytes in MiB, tenths when the total is under 10 MiB (up: the total, else down).
+void put_mib(char*& at, const char* end, uint32_t bytes, bool tenths, bool up) {
+    const uint32_t mib = 1u << 20;
+    if (!tenths) return put_grouped(at, end, (bytes >> 20) + (up && (bytes & (mib - 1u)) ? 1u : 0u));
+    uint32_t t = ui::scale(10, bytes, mib);
+    if (up && ui::scale(mib, t, 10) < bytes) ++t;
+    uint32_t whole = 0;
+    while (t >= 10) t -= 10, ++whole;
+    put_number(at, end, whole);
+    if (at < end) *at++ = '.';
+    put_number(at, end, t);
+}
 // Text as one word (FNV-1a), to tell what the framebuffer holds from what a frame would draw.
 uint32_t sum(uint32_t h, const char* t) {
     for (uint32_t i = 0; t && t[i] && i != 96; ++i) h = (h ^ uint8_t(t[i])) * 16777619u;
     return (h ^ 0xffu) * 16777619u;
 }
+void step_text(char* out, uint32_t bytes, uint32_t now, uint32_t steps) { // "step n of N" (one step: "")
+    char* at = out;
+    const char* end = out + bytes - 1;
+    if (steps > 1 && now) {
+        put(at, end, "step ");
+        put_number(at, end, now);
+        put(at, end, " of ");
+        put_number(at, end, steps);
+    }
+    *at = 0;
+}
 struct Texts {
-    char caption[64], label[48], detail[48], count[32];
-    const char* line;   // the bottom line
-    bool line_accent, stop;
+    char title[48], step[24], count[32];
+    const char* line; // the bottom line
+    bool stop;
 };
 void texts(const Progress& p, Texts& x) {
-    char* at = x.caption;
-    const char* end = x.caption + sizeof(x.caption) - 1;
-    char word[48];
-    put(at, end, ui::lower_first(word, sizeof(word), p.head ? p.head : p.title ? p.title : "applying changes"));
-    if (p.plan_steps) {
-        put(at, end, ", step ");
-        put_number(at, end, p.plan_now);
-        put(at, end, " of ");
-        put_number(at, end, p.plan_steps);
-    }
-    *at = 0;
-    if (p.save || p.steps) ui::lower_first(x.label, sizeof(x.label), p.title ? p.title : "");
+    if (p.save || p.steps || p.reading || p.mb) // what runs: the plan's step, else the sequence
+        ui::lower_first(x.title, sizeof(x.title), p.title ? p.title : p.head ? p.head : "applying changes");
     else { // a build alone (the Mods page's)
-        at = x.label;
-        put(at, x.label + sizeof(x.label) - 1, "building ");
-        put(at, x.label + sizeof(x.label) - 1, p.job_name);
+        char* at = x.title;
+        put(at, x.title + sizeof(x.title) - 1, "building ");
+        put(at, x.title + sizeof(x.title) - 1, p.job_name);
         *at = 0;
     }
-    const bool cancelling = p.cancel != 0;
-    const uint32_t phase = p.job_phase > 7 ? 7 : p.job_phase;
-    const char* what = p.reading                        ? "once, before the first build" :
-                       p.steps || p.save_stage          ? "" :
-                       p.save && !(p.save & save_build) ? "checking" :
-                       p.job_commit                     ? "adding to the library" :
-                                                          phase_text(phase);
-    ui::lower_first(x.detail, sizeof(x.detail), what);
-    at = x.count;
-    end = x.count + sizeof(x.count) - 1;
-    put_number(at, end, ui::scale(100, p.bar, bar_full));
-    put(at, end, "%");
-    if (p.job_total) {
-        put(at, end, "   ");
-        put_grouped(at, end, p.reading ? p.job_done >> 20 : p.job_done); // the content read: MiB
-        put(at, end, " of ");
-        put_grouped(at, end, p.reading ? (p.job_total + 0xfffffu) >> 20 : p.job_total);
-        if (p.reading) put(at, end, " mb");
-    }
-    *at = 0;
-    // #291: STOP (or m1) stops the running step and the next start goes on from there; the commit and the steps after
-    // it go on to the end: STOP there gets the note (stop_later).
-    x.line_accent = p.note[0] || cancelling;
-    x.line = p.note[0]                    ? p.note :
-             cancelling                   ? "stopping..." :
-             p.job_commit || p.save_stage ? "almost done: stop waits for the end." :
-                                            "a power cut resumes here.";
-    x.stop = !cancelling;
+    step_text(x.step, sizeof(x.step), p.plan_now, p.plan_steps);
+    count_text(p, x.count, sizeof(x.count));
+    // #291: STOP (or m1) stops the running step and the next start goes on from there; in a step that goes on to the
+    // end, the plan finishes first (stop_later's note)
+    x.line = p.note[0] ? p.note : p.cancel ? "stopping" : 0;
+    x.stop = !p.cancel && !p.fixed;
 }
-// The plan's 16 segments: those done white, the current one blinking orange, the rest dark.
-void segments(uint16_t* fb, const Progress& p) {
-    const uint32_t steps = p.plan_steps ? p.plan_steps : 1u, now = p.plan_steps && p.plan_now ? p.plan_now - 1u : 0u;
-    const uint32_t lit = ui::scale(16, now * bar_full + p.bar, steps * bar_full), phase = p.ms >> 8;
-    for (uint32_t k = 0; k != 16; ++k)
-        fill(fb, left + int(k) * 29 + int(k >> 2), seg_y, 25, 4,
-             k < lit  ? ui::tone::fg :
-             k == lit ? (phase & 1u ? ui::tone::accent : Color(0x59c0)) :
-                        ui::tone::track);
+// Dot i of the grid (row by row, 40 across), round (6 x 6 px, its corners cut), in c.
+void draw_dot(uint16_t* fb, uint32_t i, Color c) {
+    uint32_t row = 0;
+    while (i >= uint32_t(dots_across)) i -= dots_across, ++row; // (no division: B links no libgcc)
+    ui::dot(fb, dots_x + int(i) * dot_pitch, dots_y + int(row) * dot_pitch, c);
+}
+// Dot i's colour with the plan's position at at (0..dots) and the blink's phase.
+Color dot_tone(uint32_t i, uint32_t at, uint32_t blink) {
+    return i < at ? ui::tone::fg : i > at ? ui::tone::dark : blink ? ui::tone::dim_accent : ui::tone::accent;
 }
 void building(uint16_t* fb, const Progress& p, const ui::Chrome* chrome, Frame& f) {
     Texts x;
     texts(p, x);
     const uint32_t usb = (chrome && chrome->usb ? 1u : 0u) | (chrome && chrome->mtp ? 2u : 0u); // 188: both marks
     const char* activity = chrome && chrome->activity && *chrome->activity ? chrome->activity : 0;
-    const uint32_t head = sum(sum(sum(sum(usb, x.caption), x.label), x.line), activity) ^ (x.stop ? 1u : 0u);
-    const uint32_t detail = sum(sum(0, x.detail), x.count);
-    const uint32_t phase = (p.ms * 41u) >> 13; // about one step every 200 ms
+    const uint32_t head = sum(sum(sum(sum(usb, x.title), x.step), x.line), activity) ^ (x.stop ? 1u : 0u);
+    const uint32_t detail = sum(0, x.count);
+    const uint32_t at = ui::scale(uint32_t(dots), plan_bar(p), bar_full);
+    if (!f.drawn || f.job != p.job || f.title != head || f.done != at) f.moved = p.ms; // lit when it moves, then blinks
+    const uint32_t blink = p.ms > f.moved ? ((p.ms - f.moved) >> 9) & 1u : 0u; // about every 0.5 s
     if (!f.drawn || f.job != p.job || f.title != head) {
-        clear(fb, black);
-        ui::font::draw(fb, left, 20, x.caption, ui::font::tiny, ui::tone::dim, black, 440);
-        ui::font::draw(fb, left, 66, x.label, ui::font::body, ui::tone::fg, black, 440);
-        if (usb) ui::usb_mark(fb, 476, 8, usb & 1u, usb & 2u);
-        ui::font::draw(fb, left, 166, x.line, x.line_accent ? ui::font::body : ui::font::small,
-                       x.line_accent ? ui::tone::accent : ui::tone::dim, black, 464);
-        if (activity) ui::font::draw(fb, left, 186, activity, ui::font::small, ui::tone::accent, black, 464);
-        if (x.stop)
-            ui::font::draw(fb, 49 - (ui::font::width("stop", ui::font::body) >> 1), 210, "stop", ui::font::body,
-                           ui::tone::fg, black);
+        ui::Frame frame; // field by field: no memset in the cold build
+        frame.title = x.title;
+        frame.detail = x.step;
+        frame.meter_used = frame.meter_total = 0;
+        frame.detail_bad = frame.shift = false;
+        frame.columns = 0;
+        frame.column_count = 0;
+        frame.empty = frame.foot = 0;
+        frame.line = 0;
+        frame.labels[0] = x.stop ? "stop" : "";
+        frame.labels[1] = frame.labels[2] = frame.labels[3] = "";
+        frame.lit = 1;
+        // #418: the marks and the activity in this screen's own places (the heading's right is the step's): the
+        // marks bottom right, in the keys' row (no m4 here), the activity as the bottom line when there is no note
+        ui::Chrome bare = {0, false, 0, false, 0};
+        if (chrome) bare.version = chrome->version, bare.image = chrome->image;
+        frame.chrome = chrome ? &bare : 0;
+        frame.list_keep = 0;
+        ui::draw_frame(fb, frame);
+        fill(fb, 0, 26, width, 1, black); // (no divider)
+        for (uint32_t i = 0; i != uint32_t(dots); ++i) draw_dot(fb, i, dot_tone(i, at, blink));
+        if (const char* line = x.line ? x.line : activity) {
+            char said[80];
+            ui::font::draw(fb, line_x, count_y, ui::plain(said, sizeof(said), line), ui::font::small, ui::tone::accent,
+                           black, right_x - line_x - 130);
+        }
+        if (usb) ui::usb_mark(fb, right_x, marks_y, (usb & 1u) != 0, (usb & 2u) != 0);
         f.drawn = 1;
         f.job = p.job;
         f.title = head;
         f.step = ~detail;
+        f.done = at;
+        f.blink = blink;
     }
-    if (f.step != detail) { // the detail line, over its own background
-        fill(fb, 0, 80, width, 19, black);
-        ui::font::draw(fb, left, 94, x.detail, ui::font::small, ui::tone::dim, black, 300);
-        ui::font::draw(fb, left + bar_w - ui::font::width(x.count, ui::font::small), 94, x.count, ui::font::small,
-                       ui::tone::dim, black);
+    if (f.done != at) { // only the dots between the old position and the new one (both included)
+        const uint32_t from = f.done < at ? f.done : at, to = f.done < at ? at : f.done;
+        for (uint32_t i = from; i <= to && i != uint32_t(dots); ++i) draw_dot(fb, i, dot_tone(i, at, blink));
+        f.done = at;
+        f.blink = blink;
+    }
+    if (f.blink != blink) { // the blink: the one dot
+        if (at != uint32_t(dots)) draw_dot(fb, at, dot_tone(at, at, blink));
+        f.blink = blink;
+    }
+    if (f.step != detail) { // the count, over its own background: its done in white, the rest grey
+        const int w = ui::font::width(x.count, ui::font::small);
+        fill(fb, right_x - 130, count_y - 13, 130, 17, black);
+        uint32_t split = 0;
+        while (x.count[split] && x.count[split] != ' ') ++split;
+        const char rest = x.count[split];
+        x.count[split] = 0;
+        const int end = ui::font::draw(fb, right_x - w, count_y, x.count, ui::font::small, ui::tone::fg, black);
+        x.count[split] = rest;
+        ui::font::draw(fb, end, count_y, x.count + split, ui::font::small, ui::tone::label, black);
         f.step = detail;
     }
-    ui::spinner(fb, spin_x, spin_y, phase);
-    // #416: the stripes at 15 px a second, a pixel at a time (each frame: key_ui's frame_ms)
-    ui::stripes(fb, left, bar_y, bar_w, bar_h, int(ui::scale(uint32_t(bar_w), p.bar, bar_full)), (p.ms * 123u) >> 13);
-    segments(fb, p);
 }
+}
+
+const char* count_text(const Progress& p, char* out, uint32_t bytes) {
+    char* at = out;
+    const char* end = out + bytes - 1;
+    if (measure(p) == measure_count && !p.job_total) { // its total not known yet: the count waits for it
+        if (p.counted || p.mb || p.reading) put(at, end, "0 of \x7f");
+    } else if (measure(p) == measure_count) {
+        const bool mib = p.reading || p.mb, tenths = p.job_total < (10u << 20);
+        const uint32_t done = p.job_done < p.job_total ? p.job_done : p.job_total;
+        if (mib) put_mib(at, end, done, tenths, false);
+        else put_grouped(at, end, done);
+        put(at, end, " of ");
+        if (mib) put_mib(at, end, p.job_total, tenths, true);
+        else put_grouped(at, end, p.job_total);
+        if (mib) put(at, end, " MiB");
+    }
+    *at = 0;
+    return out;
 }
 
 void draw_progress(uint16_t* fb, const Progress& progress, const ui::Chrome* chrome, Frame& frame) {
     building(fb, progress, chrome, frame);
+}
+
+void uninstall_progress(Progress& p, const char* line, uint32_t step, uint32_t steps, uint32_t part, uint32_t parts,
+                        uint32_t done, uint32_t total, uint32_t unit, uint32_t ms) {
+    using ui::scale;
+    if (p.plan_now != step) p.bar = 0; // each step's own bar
+    const uint32_t width = scale(bar_full, 1, parts);
+    const uint32_t bar = scale(bar_full, part, parts) + // a part with nothing to count: the bar holds
+                         (part >= parts || !total ? 0u : scale(width, done < total ? done : total, total));
+    if (bar > p.bar) p.bar = bar < bar_full ? bar : bar_full;
+    p.job = 0x30000u;
+    p.head = "uninstalling XY Forever";
+    p.title = line;
+    p.plan_now = step;
+    p.plan_steps = steps;
+    if (steps == 5) { // #418: each step's share its expected time's
+        p.plan_before = step_times::before(step_times::uninstall_ms, step - 1, 5);
+        p.plan_weight = step_times::uninstall_ms[step - 1 < 5 ? step - 1 : 4];
+        p.plan_total = step_times::before(step_times::uninstall_ms, 5, 5);
+    }
+    p.steps = 1; // the label is the line
+    p.job_done = done;
+    p.job_total = unit ? total : 0;
+    p.counted = unit ? 1u : 0u;
+    p.mb = unit == 2 ? 1u : 0u;
+    p.fixed = 1;
+    p.ms = ms;
 }
 
 const char* bottom_line(const Page& p) {
@@ -160,7 +233,7 @@ void draw(uint16_t* fb, const Page& p, const ui::Chrome* chrome, Frame& frame) {
     f.detail_bad = false;
     f.meter_used = f.meter_total = 0;
     f.empty = p.view == View::reading ? "reading" :
-              !p.shown                ? "no mod packages on this op-xy" :
+              !p.shown                ? "no mod packages on this OP-XY" :
               p.filter == filter_on   ? "no mods are on" :
                                         "no mods of this kind";
     if (detail) {
