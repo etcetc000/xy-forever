@@ -85,12 +85,16 @@ def persist():
             function(mods, 'bool is_base(uint32_t i) {'),
             function(config, 'bool startup_applied('),
             function(mods, 'uint32_t mark() {'),
-            # converging() is a single line, followed by stays().
+            # converging() and saving_startup() are single lines, followed by stays().
             function(mods, 'bool converging() {'),
             function(mods, 'void converge_done() {'),
             function(mods, 'uint32_t converge_request(uint32_t mode,'),
             function(mods, 'void converge_report(ConvergeView& v) {'),
             '}}',
+            function(usb, 'bool startup_busy() {'),
+            function(usb, 'bool external_change_blocked() {'),
+            function(usb, 'bool serial_change_blocked(U32 type) {'),
+            function(usb, 'uint32_t mtp_window() {'),
             function(usb, 'void menu_converge(uint8_t seq,'),
         ]
     )

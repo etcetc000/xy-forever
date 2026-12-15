@@ -259,10 +259,12 @@ def sim_pause(address, seconds):
         if _SIM_CONTROL.get((host, control)) is not entry:
             raise ConnectionAbortedError('the simulator session ended')
         for attempt in (0, 1):
+            sent = False
             try:
                 if entry[0] is None:
                     entry[0] = socket.create_connection((host, control), timeout=10.0)
                 entry[0].sendall(line)
+                sent = True
                 reply = b''
                 while not reply.endswith(b'\n'):
                     chunk = entry[0].recv(256)
@@ -272,13 +274,16 @@ def sim_pause(address, seconds):
                     if len(reply) > 4096:
                         raise OSError('oversized simulator clock reply')
                 return
-            except OSError as error:
+            except BaseException as error:
+                # A late reply after cancellation must not satisfy the next pause.
                 if entry[0] is not None:
                     entry[0].close()
                 entry[0] = None
                 if isinstance(error, ConnectionRefusedError):
                     raise ConnectionRefusedError('no simulator control port at %s:%d' % (host, control)) from error
-                if attempt or isinstance(error, socket.timeout):  # sent: never advance twice
+                # Retry a stale socket only before sending a complete line. Even a lost
+                # or oversized reply may be for an advance the board already applied.
+                if sent or attempt or not isinstance(error, OSError) or isinstance(error, socket.timeout):
                     raise
 
 

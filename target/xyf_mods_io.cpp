@@ -613,6 +613,7 @@ void converge_begin(uint32_t why) { // never the page: the list, its toggles and
 }
 
 bool converging() { return sv.stage != sv_idle && sv.stage != sv_failed; }
+bool saving_startup() { return sv.why == why_persist && converging(); }
 
 // At sv_boot: the menu stays (converge_note), no boot: the setup, the start's checks, a resumed plan (#291), a STOP
 // in a step that went on to the end.

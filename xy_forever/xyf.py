@@ -247,13 +247,13 @@ def dev_build(args, folder, out=print, connect=None, menu=None):
 
     persist = getattr(args, 'persist', False)
     try:
-        image, content = dev_entry.read_build(folder)
+        image, content = dev_entry.read_build(folder, persist=persist, watch=getattr(args, 'watch', False))
         dev_entry.check_image(image)
         kind = dev_entry.which(image, args.stock_os or default_stock(), args.sdk or Path.cwd())
         if persist and content and 'op1_factory.json' not in content:
             raise dev_entry.Refused('a persistent build with content requires content/op1_factory.json')
         files = dev_entry.entry_files(image, content, kind)
-    except dev_entry.Refused as error:
+    except (dev_entry.Refused, OSError) as error:
         out('xyf dev: refused: %s' % error)
         return 2
 
@@ -278,8 +278,12 @@ def builds(folder):
     found = {}
     for candidate in [folder, *sorted(p for p in folder.iterdir() if p.is_dir())]:
         image, done = candidate / 'candidate' / 'os.ldr', candidate / DONE
-        if image.is_file() and done.is_file():
-            found[candidate] = (image.stat().st_mtime_ns, done.stat().st_mtime_ns)
+        try:
+            if image.is_file() and done.is_file():
+                stamp = done.stat()
+                found[candidate] = (stamp.st_mtime_ns, stamp.st_size, image.stat().st_mtime_ns)
+        except FileNotFoundError:
+            continue  # replaced between listing and stat
     return found
 
 

@@ -71,7 +71,21 @@ class Synthetic:
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_bytes(data)
         if done:
-            (folder / 'verification.json').write_text('{}')
+            files = {
+                path.relative_to(folder).as_posix(): dev_entry.sha256(path.read_bytes())
+                for path in (folder / 'candidate').rglob('*')
+                if path.is_file()
+            }
+            files['analysis/module.bin'] = dev_entry.sha256(b'not uploaded')
+            manifest = dict(schema=1, target=dev_entry.PROFILE, files=files)
+            verified = dict(
+                target=dev_entry.PROFILE,
+                fresh_source_rebuild_matches=True,
+                original_entry_preserved=True,
+                os_sha256=files['candidate/os.ldr'],
+            )
+            (folder / 'manifest.json').write_text(json.dumps(manifest))
+            (folder / 'verification.json').write_text(json.dumps(verified))
         return folder
 
 
@@ -191,6 +205,47 @@ class DevTest(Synthetic, unittest.TestCase):
             (2, ['xyf dev: refused: the os.ldr is not an OS image (Invalid header/checksum at 0x0)']),
         )
 
+    def test_persist_refuses_mixed_sdk_inputs_before_connecting(self):
+        for problem in ('image', 'catalog', 'extra', 'missing', 'empty', 'manifest', 'receipt', 'stale', 'unfinished'):
+            with self.subTest(problem=problem):
+                build = self.build(problem)
+                candidate = build / 'candidate'
+                content = candidate / 'content'
+                record = build / 'verification.json'
+                if problem == 'image':
+                    (candidate / 'os.ldr').write_bytes(self.stock)  # valid, but not this build
+                elif problem == 'catalog':
+                    (content / 'op1_factory.json').write_bytes(b'{}')
+                elif problem == 'extra':
+                    (content / 'extra.svg').write_bytes(b'extra')
+                elif problem == 'missing':
+                    (content / 'display/mine.svg').unlink()
+                elif problem == 'empty':
+                    shutil.rmtree(content)
+                elif problem == 'manifest':
+                    (build / 'manifest.json').unlink()
+                elif problem == 'receipt':
+                    record.unlink()
+                elif problem == 'stale':
+                    record.write_text(
+                        json.dumps({**json.loads(record.read_bytes()), 'fresh_source_rebuild_matches': False})
+                    )
+                else:
+                    record.write_text('{')
+                for path in (build, candidate):
+                    code, lines = self.dev(path, persist=True)
+                    self.assertEqual(code, 2)
+                    self.assertIn('Open-XY', lines[0])
+
+    def test_persist_accepts_standalone_inputs_and_complete_sdk_builds(self):
+        build = self.build()
+        standalone = self.build('standalone', done=False) / 'candidate'
+        reached = mock.Mock(side_effect=xyf.Incompatible('connection reached'))
+        for path in (build, build / 'candidate', standalone, standalone / 'os.ldr'):
+            with self.subTest(path=path):
+                self.assertEqual(self.dev(path, reached, persist=True)[1], ['xyf dev: connection reached'])
+        self.assertEqual(reached.call_count, 4)
+
     def test_any_image_reaches_the_connection(self):
         def connect(timeout, log, waiting):
             waiting()
@@ -287,6 +342,28 @@ class DevTest(Synthetic, unittest.TestCase):
 
 
 class WatchTest(Synthetic, unittest.TestCase):
+    def test_persist_watch_refuses_stale_marker_and_uses_completed_rebuild(self):
+        build = self.build()
+        lines = []
+        image = build / 'candidate/os.ldr'
+
+        def replace_image():
+            image.write_bytes(self.stock)
+            os.utime(image, ns=(1 << 62, 1 << 62))  # distinct even on a coarse filesystem clock
+
+        steps = [replace_image, lambda: self.build(image=self.stock)]
+
+        def sleep(seconds):
+            if not steps:
+                raise KeyboardInterrupt
+            steps.pop(0)()
+
+        args = dev_args(folder=build, persist=True, watch=True, stock_os=self.stock_path, sdk=self.sdk)
+        with mock.patch.object(device_client, 'connect', side_effect=xyf.Incompatible('connection reached')) as connect:
+            self.assertEqual(xyf.watch(args, lines.append, sleep), xyf.STOPPED)
+        self.assertTrue(any('verification does not match' in line for line in lines), lines)
+        connect.assert_called_once()
+
     def test_new_and_rebuilt_builds_only(self):
         old = self.build('mine-001')
         root, ran, lines = old.parent, [], []

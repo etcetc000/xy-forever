@@ -19,6 +19,11 @@ namespace xc = xyf::converge;
 namespace xs = xyf::settings;
 constexpr U32 s_ok = P::s_ok;
 U32 ticks, reply, reply_state, package_active, package_closed, package_ms, boot_sweep, job_usb;
+U32 storage_used, writes_due, writes_ms, mounted;
+U32 enter_writes() { return s_ok; }
+namespace file_client {
+U32 mount_ready(U32&) { return s_ok; }
+}
 uint8_t package_token[32], files[128];
 struct {
     U32 last_status;
@@ -166,6 +171,19 @@ TEST_CASE("USB: save only the latest completed package once and verify the start
     REQUIRE(request(2) == P::s_state);
     REQUIRE(session(2, 3) == s_ok);
     REQUIRE(request(2) == P::s_sha);
+    for (U32 type : {P::t_file_write, P::t_delete_file, P::t_remove_dir, P::t_make_dir, P::t_rename_file,
+                     P::t_copy_file, P::t_write_begin, P::t_write_data, P::t_write_end}) {
+        REQUIRE_FALSE(serial_change_blocked(type));
+        REQUIRE(request(3) == P::s_state);
+        REQUIRE(session(0, 3) == s_ok);
+        REQUIRE(session(2, 3) == s_ok);
+    }
+    REQUIRE(mtp_window() == s_ok);
+    REQUIRE(request(3) == P::s_state);
+    REQUIRE(session(0, 3) == s_ok);
+    REQUIRE(session(2, 3) == s_ok);
+    REQUIRE_FALSE(serial_change_blocked(P::t_list_dir));
+    REQUIRE_FALSE(serial_change_blocked(P::t_hash_file));
     REQUIRE(request(3, "missing") == P::s_not_found);
     usb_service::settings_record.newer = 1;
     REQUIRE(request(3) == P::s_state);
@@ -183,6 +201,9 @@ TEST_CASE("USB: save only the latest completed package once and verify the start
     REQUIRE(m::sv.why == m::why_persist);
     REQUIRE(std::string(m::sv.target) == "xyf-keep-a");
     REQUIRE(session(0, 4) == P::s_busy);
+    REQUIRE(serial_change_blocked(P::t_write_begin));
+    REQUIRE(serial_change_blocked(P::t_set_default));
+    REQUIRE(mtp_window() == P::s_busy);
     REQUIRE(request(3) == P::s_state);
 
     // The content switch and config job have completed. Exercise the product mark,

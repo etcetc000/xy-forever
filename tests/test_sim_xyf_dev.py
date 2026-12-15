@@ -129,9 +129,14 @@ class DevEntry(Switch, unittest.TestCase):
     @pytest.mark.uses('sim/')
     def test_stage_replaced_before_save_is_refused(self):
         (slot, token), _ = dev_persist.stage(self.dev, self.image, BUILD, dev_entry.OPEN_XY)
-        (other, _), _ = dev_persist.stage(self.dev, self.stock, {}, dev_entry.CUSTOM)
+        (other, latest), _ = dev_persist.stage(self.dev, self.stock, {}, dev_entry.CUSTOM)
         self.assertEqual(slot, other)
         self.assertFalse(dev_persist.save(self.dev, slot, token, lambda line: None)[0])
+        # A raw file RPC can replace a verified image without opening a package session.
+        path = package_store.LIBRARY + '/' + slot + '/os.ldr'
+        self.assertEqual(self.dev.stage(self.image), 0)
+        self.assertEqual(self.dev.file_write(path, hashlib.sha256(self.image).digest(), 60.0)[0], 0)
+        self.assertFalse(dev_persist.save(self.dev, slot, latest, lambda line: None)[0])
         self.assertEqual(self.default(), self.base)
         self.assertEqual(content(self.root), self.official)
 

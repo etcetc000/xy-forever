@@ -77,11 +77,58 @@ def candidate(folder):
     )
 
 
-def read_build(folder):
+def check_sdk_build(folder, image, content):
+    """Check the bytes we will upload, not a second read of a possibly changing build directory.
+
+    Open-XY tooling/native.py (a92299c) lists candidate files in manifest.json and writes verification.json
+    after rebuilding. The local records detect incomplete or mixed builds, not the origin of an image.
+    """
+
+    def unique(pairs):
+        fields = dict(pairs)
+        if len(fields) != len(pairs):
+            raise ValueError('duplicate field')
+        return fields
+
+    def record(name):
+        try:
+            data = json.loads((folder / name).read_bytes(), object_pairs_hook=unique)
+            if not isinstance(data, dict):
+                raise ValueError('expected an object')
+            return data
+        except (OSError, ValueError, RecursionError) as error:
+            raise Refused('incomplete Open-XY build: cannot read %s (%s)' % (name, error)) from None
+
+    manifest, verified = record('manifest.json'), record('verification.json')
+    image_sha = sha256(image)
+    files = manifest.get('files')
+    target = manifest.get('target')
+    if (
+        type(manifest.get('schema')) is not int
+        or manifest['schema'] != 1
+        or not isinstance(files, dict)
+        or not isinstance(target, str)
+        or not target
+        or verified.get('target') != target
+        or verified.get('fresh_source_rebuild_matches') is not True
+        or verified.get('original_entry_preserved') is not True
+        or verified.get('os_sha256') != image_sha
+    ):
+        raise Refused('Open-XY verification does not match this build')
+    expected = {'candidate/os.ldr': image_sha}
+    expected.update(('candidate/content/' + name, sha256(data)) for name, data in content.items())
+    if {key: digest for key, digest in files.items() if key.startswith('candidate/')} != expected:
+        raise Refused('Open-XY manifest does not match the candidate image and content')
+
+
+def read_build(folder, *, persist=False, watch=False):
     """(os.ldr bytes, {path under content/: bytes}) of a build's candidate folder, or of an os.ldr file (no content)."""
-    if Path(folder).is_file():
-        return Path(folder).read_bytes(), {}
+    folder = Path(folder).absolute()
+    if not (watch and persist) and folder.is_file():
+        return folder.read_bytes(), {}
     found = candidate(folder)
+    if watch and persist and found == folder:
+        raise Refused('the watched build no longer holds candidate/os.ldr')
     content = found / 'content'
     others = sorted(p.name for p in found.iterdir() if p.name not in ('os.ldr', 'content'))
     if others:
@@ -89,7 +136,15 @@ def read_build(folder):
     files = {}
     if content.is_dir():
         files = {p.relative_to(content).as_posix(): p.read_bytes() for p in sorted(content.rglob('*')) if p.is_file()}
-    return (found / 'os.ldr').read_bytes(), files
+    image = (found / 'os.ldr').read_bytes()
+    if persist:
+        if found != folder:
+            check_sdk_build(folder, image, files)
+        elif found == found.parent / 'candidate' and any(
+            (found.parent / name).exists() for name in ('manifest.json', 'verification.json')
+        ):
+            check_sdk_build(found.parent, image, files)
+    return image, files
 
 
 def read_profile(sdk):

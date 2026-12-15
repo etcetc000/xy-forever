@@ -13,7 +13,8 @@ An ordinary start boots the selected image without a computer. Holding PLAY open
 [`xyf menu` request](operating/menu-restart.md) also opens it on supported operating systems.
 
 The CLI rotates three library entries, **Development A**, **B** and **C**. It stages and verifies the next entry
-before asking the device to save it. A second package session invalidates the first upload's save request.
+before asking the device to save it. A second package session or an intervening USB or MTP file change
+invalidates the upload's save request. Repeat the upload to verify the files again.
 XY Forever refuses to save while configuration or pack changes are pending. Packs apply to every base.
 Boot the saved setup first to finish applying your changes. XY Forever uses its content journal, saves the base, sets the default and
 records the configuration fingerprint. It remains in the menu while the CLI checks the saved selection, startup
