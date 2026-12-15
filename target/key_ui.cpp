@@ -415,6 +415,14 @@ extern "C" void xy_forever_key_ui() {
                     if (held == xyf::menu::Action::uninstall) app_action = uint32_t(held);
                     else if (held != xyf::menu::Action::none) dirty = 1;
                 }
+#if defined(XYF_SETTINGS)
+                { // #417: the OS the Uninstall page names, checked as the uninstall checks it
+                    const uint32_t os =
+                        xy_forever::usb_service::uninstall_check(app.screen == xyf::menu::Screen::uninstall);
+                    if (os != app.uninstall_os) dirty = 1;
+                    app.uninstall_os = os;
+                }
+#endif
 #endif
 #if defined(XYF_ONE_SESSION)
                 // Test 065: home answers every USB command; CONTINUE leaves home to boot the default.
@@ -484,8 +492,8 @@ extern "C" void xy_forever_key_ui() {
                     (page_shown() || xy_forever::mods_io::converging()))
                     dirty = 1; // the page's reading, the progress screen
                 if (xy_forever::mods_io::menu_state(app) && !page_shown()) dirty = 1; // pending, the first row
-                if (xy_forever::mods_io::converging() && frame_due(frame_ms))
-                    dirty = 1; // #416: the progress screen moves
+                if ((xy_forever::mods_io::converging() || uninstall_runs()) && frame_due(frame_ms))
+                    dirty = 1; // #416: the progress screen moves (#418: the uninstall's too)
                 XYF_LAP(lap_mods_pump);
 #endif
 #if defined(XYF_CONTENT_SWITCH)
@@ -798,7 +806,7 @@ void job_frame() {
     }
 #endif
 #if defined(XYF_MODS_PAGE)
-    const bool moving = xy_forever::mods_io::converging() && frame_due(frame_ms);
+    const bool moving = (xy_forever::mods_io::converging() || uninstall_runs()) && frame_due(frame_ms);
 #else
     const bool moving = false;
 #endif

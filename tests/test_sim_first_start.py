@@ -18,6 +18,7 @@ import zlib
 
 import pytest
 import test_sim_adopt as A
+import test_sim_device_uninstall as U
 from test_modpatch import CATALOG, profile_for, stock
 from test_sim_content_set import open_xy
 from test_sim_mod_job import UNAVAILABLE
@@ -25,9 +26,11 @@ from test_xyf import assemble
 
 from xy_forever import moddev, native_json, sim
 from xy_forever import usb_proto as P
+from xy_forever import usb_proto_ids as ids
 
 STOCK = 'opxy-121'
 PREVIOUS = 'previous'
+UPGRADE = 'upgrade'  # #417: upgrade/'s os.ldr when it is not OS 1.2.1
 OPEN_XY = {  # Open-XY's files beside the official ones
     'display/fm2op.svg': b'<svg/>',
     'presets/fm2op/init.json': b'{}',
@@ -44,8 +47,8 @@ BIG = {'samples/open-xy/big%d.wav' % i: bytes([i]) * 0x40000 for i in range(4)}
 ROOM = 0x40000
 
 
-def module(text):
-    return text + b'\x11' * (64 - len(text))
+def module(text, size=64):
+    return text + b'\x11' * (size - len(text))
 
 
 @pytest.mark.skipif(bool(UNAVAILABLE), reason=UNAVAILABLE or '-')
@@ -57,9 +60,12 @@ class FirstStart(A.AdoptBase):
         profile = profile_for(cls.image)
         cls.images = {
             'open-xy': assemble(cls.image, profile, module(b'OPEN 0.0.6-1.2.1\0')),
+            # #417: as large as the simulator's stock writer takes (10 KB and more): one the uninstall restores
+            'open-xy-large': assemble(cls.image, profile, module(b'OPEN 0.0.6-1.2.1\0', 12288)),
             'unknown': assemble(cls.image, profile),
             'xyf': assemble(cls.image, profile, module(b'/yaffs2/xy-forever/firmware/')),
             '1.2.5': assemble(cls.image, profile, module(b'OP-XY 1.2.5')),
+            '1.2.5-large': assemble(cls.image, profile, module(b'OP-XY 1.2.5', 12288)),
             'stock': cls.image,
         }
 
@@ -76,8 +82,19 @@ class FirstStart(A.AdoptBase):
         )
 
     # -- the device ------------------------------------------------------------------------------------
-    def seed(self, previous=None, upgrade='stock', extras=None, catalog=CATALOG, removed=(), links=False, moved=False):
-        """moved: the previous os.ldr where a first start cut after moving it left it (tmp/adopt-previous/)."""
+    def seed(
+        self,
+        previous=None,
+        upgrade='stock',
+        extras=None,
+        catalog=CATALOG,
+        removed=(),
+        links=False,
+        moved=False,
+        version=None,
+    ):
+        """moved: the previous os.ldr where a first start cut after moving it left it (tmp/adopt-previous/); version:
+        upgrade/'s os.version."""
 
         def seed(root):
             A.seeder(extras or {}, catalog)(root)
@@ -91,6 +108,8 @@ class FirstStart(A.AdoptBase):
                     target.unlink()
                 else:
                     target.write_bytes(self.images[upgrade] if upgrade in self.images else upgrade)
+            if version is not None:
+                (root / sim.STOCK_UPGRADE).with_name('os.version').write_bytes(version)
             if previous:
                 path = root / ('xy-forever/tmp/adopt-previous/os.ldr' if moved else 'previous-os.ldr')
                 path.parent.mkdir(parents=True, exist_ok=True)
@@ -254,6 +273,7 @@ class FirstStart(A.AdoptBase):
                 'No OS found: put OS 1.2.1 in upgrade/, then start again.',
             ),
         }
+        upgrade_entry = {'upgrade os.ldr changed'}  # #417: upgrade/'s OS, not OS 1.2.1 nor the previous one, kept too
         for name, (seed, previous, stock_entry, differs, note) in states.items():
             with self.subTest(state=name):
                 if self.sim:
@@ -283,7 +303,9 @@ class FirstStart(A.AdoptBase):
                 self.assertNotIn('not official', log)
                 self.assertNotIn('not the official', log)
                 want = ([STOCK] if stock_entry else []) + ([PREVIOUS] if previous else [])
-                self.assertEqual(self.library(), want)
+                self.assertEqual(self.library(), sorted(want + ([UPGRADE] if name in upgrade_entry else [])))
+                # #417: a previous-os.ldr is moved in, or (stock 1.2.1, held by the OS 1.2.1 entry) removed
+                self.assertEqual((self.root / 'previous-os.ldr').exists(), name.startswith('no OS'))
                 if want:
                     self.assertEqual(self.default(), PREVIOUS if previous else STOCK)
                 note_file = self.root / 'xy-forever/found.json'
@@ -319,6 +341,162 @@ class FirstStart(A.AdoptBase):
                     if full and entry == PREVIOUS:
                         self.sim.set('space', -1)  # its files into the blob store: a copy each, as every switch
                     self.assertEqual(self.boot_once(entry, entry != want[-1]), expected[entry], entry)
+
+    @pytest.mark.gate
+    def test_upgrade_os_missing_adopts_a_stock_root_os(self):
+        """#417: upgrade/firmware/blackfin/bin/os.ldr missing, the root os.ldr stock 1.2.1 (as an uninstall leaves it):
+        the OS 1.2.1 entry is made from it, byte-exact, and is the default."""
+        seed = self.seed(upgrade=None)
+
+        def stock_root(root):
+            seed(root)
+            (root / 'os.ldr').write_bytes(self.image)
+
+        self.first_start(stock_root)
+        self.assertEqual(self.library(), [STOCK])
+        self.assertEqual(self.default(), STOCK)
+        entry = self.root / 'xy-forever/firmware' / STOCK
+        self.assertEqual((entry / 'os.ldr').read_bytes(), self.image)
+        self.assertEqual((self.root / 'os.ldr').read_bytes(), self.image)  # copied, the root left as it was
+
+    @pytest.mark.gate
+    def test_a_stock_previous_os_is_removed_once_adopted(self):
+        """#417: upgrade/ without os.ldr, previous-os.ldr stock 1.2.1 (the install page moved it there): the OS 1.2.1
+        entry is made from it, then the file is removed (we made it)."""
+        self.first_start(self.seed('stock', upgrade=None))
+        self.assertEqual(self.library(), [STOCK])
+        self.assertEqual((self.root / 'xy-forever/firmware' / STOCK / 'os.ldr').read_bytes(), self.image)
+        self.assertFalse((self.root / 'previous-os.ldr').exists())
+
+    @pytest.mark.gate
+    def test_an_upgrade_os_other_than_1_2_1_gets_its_own_entry(self):
+        """#417: upgrade/'s os.ldr official 1.2.5 (an unknown hash) beside a stock previous-os.ldr: entry `upgrade`
+        too, copied (upgrade/ as it was), named from upgrade/'s os.version, else "Official firmware"; never the default
+        (OS 1.2.1 is), and it boots."""
+        image = self.images['1.2.5']
+        for version, name, number in ((b'1.2.5+0@0123abcd\n', 'OP-XY', '1.2.5'), (None, 'Official firmware', None)):
+            with self.subTest(version=version):
+                if self.sim:
+                    self.tearDown()
+                    self.setUp()
+                found = self.first_start(self.seed('stock', upgrade='1.2.5', version=version))
+                self.assertEqual(self.library(), [STOCK, UPGRADE])
+                self.assertEqual(self.default(), STOCK)
+                entry = self.root / 'xy-forever/firmware' / UPGRADE
+                self.assertEqual((entry / 'os.ldr').read_bytes(), image)
+                self.assertEqual((self.root / sim.STOCK_UPGRADE).read_bytes(), image)  # copied
+                fields = {
+                    'type': 'firmware',
+                    'name': name,
+                    'version': number,
+                    'kind': 'custom',
+                    'bytes': str(len(image)),
+                }
+                fields = {k: v for k, v in fields.items() if v is not None}
+                fields['crc32'] = '%08x' % (zlib.crc32(image) & 0xFFFFFFFF)
+                fields['sha256'] = hashlib.sha256(image).hexdigest()
+                self.assertEqual((entry / 'manifest.json').read_bytes(), native_json.package_document(fields))
+                if version:
+                    self.assertEqual(self.boot_once(UPGRADE, again=False), found)
+
+    @pytest.mark.gate
+    def test_an_upgrade_os_alone_boots_with_the_content_as_found(self):
+        """#417: upgrade/'s os.ldr official 1.2.5, no other OS file: it is copied in as the previous entry (named from
+        upgrade/'s os.version, the content as found), the default, and it boots with that content."""
+        image = self.images['1.2.5']
+        found = self.first_start(self.seed(upgrade='1.2.5', version=b'1.2.5+0@0123abcd\n'))
+        self.assertEqual(self.lines('menu: save failed: '), [])
+        self.assertEqual(self.library(), [PREVIOUS])
+        self.assertEqual(self.default(), PREVIOUS)
+        self.assertIn('OP-XY 1.2.5 boots by default. No OS 1.2.1 in upgrade/.', self.lines('menu: line: '))
+        entry = self.root / 'xy-forever/firmware' / PREVIOUS
+        fields = {'type': 'firmware', 'name': 'OP-XY', 'version': '1.2.5', 'kind': 'custom', 'bytes': str(len(image))}
+        fields['crc32'] = '%08x' % (zlib.crc32(image) & 0xFFFFFFFF)
+        fields['sha256'] = hashlib.sha256(image).hexdigest()
+        self.assertEqual(
+            (entry / 'manifest.json').read_bytes(), native_json.package_document({**fields, 'content': 'found'})
+        )
+        self.assertEqual((self.root / sim.STOCK_UPGRADE).read_bytes(), image)  # copied
+        self.assertEqual(self.boot_once(PREVIOUS, again=False), found)
+
+    @pytest.mark.gate
+    def test_uninstall_restores_the_upgrade_entry_last(self):
+        """#417: no verified OS 1.2.1 (upgrade/'s is 1.2.5, the library's damaged) and no previous entry: the uninstall
+        restores the upgrade entry's image, the content as it is."""
+        found = self.first_start(self.seed('stock', upgrade='1.2.5-large', version=b'1.2.5+0@0123abcd\n'))
+        self.assertEqual(self.library(), [STOCK, UPGRADE])
+        library = self.root / 'xy-forever/firmware' / STOCK / 'os.ldr'
+        data = library.read_bytes()
+        library.write_bytes(data[:-1] + bytes([data[-1] ^ 1]))
+        self.assertEqual(self.dev.call(ids.UNINSTALL_START, struct.pack('<I', 1))[0], 0)
+        self.wait(lambda: not (self.root / 'xy-forever').exists(), 'the upgrade entry restored')
+        image = self.images['1.2.5-large']
+        self.assertEqual((self.root / 'os.ldr').read_bytes(), image)
+        raw = (self.dir / 'bootpart.bin').read_bytes()
+        self.assertEqual(struct.unpack_from('<3I', raw), (3, len(image), zlib.crc32(image)))
+        self.assertEqual(self.content(), found)
+        lines = lambda: [line.split(' at ', 1)[0] for line in self.lines('menu: usb line: ')]
+        self.wait(lambda: 'Restarting into OP-XY 1.2.5' in lines(), 'its last line')
+        self.assertIn('Restoring OP-XY 1.2.5', lines())
+
+    @pytest.mark.gate
+    def test_a_root_os_alone_becomes_the_previous_entry(self):
+        """#417: no upgrade/firmware/blackfin/bin/os.ldr, no previous-os.ldr, the root os.ldr Open-XY (as an uninstall
+        rehearsal leaves it): it is moved in as the previous entry, the default."""
+        seed = self.seed(upgrade=None, extras=OPEN_XY, catalog=open_xy())
+
+        def open_xy_root(root):
+            seed(root)
+            (root / 'os.ldr').write_bytes(self.images['open-xy'])
+
+        self.first_start(open_xy_root)
+        self.assertEqual(self.library(), [PREVIOUS])
+        self.assertEqual(self.default(), PREVIOUS)
+        own = self.root / 'xy-forever/firmware/previous/os.ldr'
+        self.assertEqual(own.read_bytes(), self.images['open-xy'])
+        self.assertFalse((self.root / 'os.ldr').exists())  # moved in, not copied
+
+    @pytest.mark.gate
+    def test_uninstall_restores_the_previous_os_when_no_stock_copy(self):
+        """#417: no OS 1.2.1 anywhere: the uninstall restores the previous entry (Open-XY), its content as found, and
+        says so."""
+        found = self.first_start(self.seed('open-xy-large', upgrade=None, extras=OPEN_XY, catalog=open_xy()))
+        self.assertEqual(self.library(), [PREVIOUS])
+        self.assertEqual(self.dev.call(ids.UNINSTALL_START, struct.pack('<I', 1))[0], 0)
+        self.wait(lambda: not (self.root / 'xy-forever').exists(), 'the previous OS restored')
+        image = self.images['open-xy-large']
+        self.assertEqual((self.root / 'os.ldr').read_bytes(), image)
+        raw = (self.dir / 'bootpart.bin').read_bytes()
+        self.assertEqual(struct.unpack_from('<3I', raw), (3, len(image), zlib.crc32(image)))
+        self.assertEqual(self.content(), found)
+        lines = [line.split(' at ', 1)[0] for line in self.lines('menu: usb line: ')]
+        self.assertIn('Restoring Open-XY 0.0.6', lines)
+        self.assertEqual(lines[-1], 'Restarting into Open-XY 0.0.6')
+
+    @pytest.mark.gate
+    def test_uninstall_page_names_the_os_its_check_finds(self):
+        """#417: the Uninstall page checks the OS copies as the uninstall does (nothing written): OS 1.2.1 from
+        upgrade/; with upgrade/'s copy gone and the library's damaged, the previous entry."""
+        for damaged, found in ((False, 'os 1.2.1'), (True, 'previous')):
+            with self.subTest(damaged=damaged):
+                if self.sim:
+                    self.tearDown()
+                    self.setUp()
+                self.first_start(self.seed('open-xy', extras=OPEN_XY, catalog=open_xy()))
+                self.assertEqual(self.library(), [STOCK, PREVIOUS])
+                if damaged:
+                    (self.root / sim.STOCK_UPGRADE).unlink()
+                    image = self.root / 'xy-forever/firmware' / STOCK / 'os.ldr'
+                    data = image.read_bytes()
+                    image.write_bytes(data[:-1] + bytes([data[-1] ^ 1]))
+                before = sorted(p for p in self.root.rglob('*'))
+                U.UninstallBase.uninstall_page(self)
+                self.wait(lambda: len(self.lines('menu: uninstall restores: ')) > 1, 'the check')
+                self.assertEqual(self.lines('menu: uninstall restores: '), ['1', '3' if damaged else '2'], found)
+                self.assertEqual(sorted(p for p in self.root.rglob('*')), before)  # nothing written
+
+    press = U.UninstallBase.press
+    until_more = U.UninstallBase.until_more
 
     # -- the menu --------------------------------------------------------------------------------------
     def key(self, code, presses=(1, 0)):
