@@ -268,10 +268,26 @@ class DevTest(Synthetic, unittest.TestCase):
         alias = self.tmp / 'latest'
         self.link_folder(alias, build / 'candidate')
         self.assertEqual(dev_entry.read_build(alias, persist=True)[0], self.image)
+        root_alias = self.tmp / 'current'
+        self.link_folder(root_alias, build)
+        self.assertEqual(dev_entry.read_build(root_alias, persist=True)[0], self.image)
         (build / 'candidate/content/op1_factory.json').write_bytes(b'{}')
         code, lines = self.dev(alias, persist=True)
         self.assertEqual(code, 2)
         self.assertIn('manifest does not match', lines[0])
+
+    def test_chained_alias_cannot_hide_a_builds_modified_catalog(self):
+        candidate = self.build() / 'candidate'
+        partial = candidate.rename(self.tmp / 'partial')
+        alias = self.tmp / 'latest'
+        self.link_folder(candidate, partial)
+        self.link_folder(alias, candidate)
+        (partial / 'content/op1_factory.json').write_bytes(b'{}')
+        code, lines = self.dev(alias, persist=True)
+        self.assertEqual(code, 2)
+        self.assertIn('chained directory links', lines[0])
+        self.assertEqual(dev_entry.read_build(alias)[1]['op1_factory.json'], b'{}')
+        self.assertEqual(dev_entry.read_build(alias / 'os.ldr', persist=True), (self.image, {}))
 
     def test_candidate_link_to_plain_folder_keeps_the_supplied_build_checks(self):
         build = self.build()

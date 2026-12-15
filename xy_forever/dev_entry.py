@@ -25,6 +25,7 @@ Every entry goes through the device's own checks too (the content switch's rules
 
 import hashlib
 import json
+import stat
 import zlib
 from pathlib import Path
 
@@ -121,6 +122,19 @@ def check_sdk_build(folder, image, content):
         raise Refused('Open-XY manifest does not match the candidate image and content')
 
 
+def refuse_chained_folder(path):
+    """One shortcut has two visible ends. A second can hide an intermediate SDK candidate and its records."""
+
+    def linked(directory):
+        info = directory.lstat()
+        return stat.S_ISLNK(info.st_mode) or getattr(info, 'st_reparse_tag', None) == getattr(
+            stat, 'IO_REPARSE_TAG_MOUNT_POINT', -1
+        )
+
+    if linked(path) and linked(path.parent / path.readlink()):
+        raise Refused('chained directory links: pass the build folder directly for --persist')
+
+
 def read_build(folder, *, persist=False, watch=False):
     """(os.ldr bytes, {path under content/: bytes}) of a build's candidate folder, or of an os.ldr file (no content)."""
     supplied = Path(folder).absolute()
@@ -132,7 +146,9 @@ def read_build(folder, *, persist=False, watch=False):
         raise Refused('the watched build no longer holds candidate/os.ldr')
     builds = []
     if persist:
+        refuse_chained_folder(supplied)
         if found != folder:
+            refuse_chained_folder(found)
             builds.append(folder)
         # Both latest -> BUILD/candidate and BUILD/candidate -> elsewhere belong to BUILD.
         # If one build links into another, the same upload must agree with both sets of records.
